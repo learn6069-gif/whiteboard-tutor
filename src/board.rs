@@ -14,6 +14,7 @@ use egui::{
     epaint::{PathShape, PathStroke},
     Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
@@ -35,6 +36,8 @@ fn board_font(px: f32) -> FontId {
 
 /// Empty space between stacked boards (board units).
 const PAGE_GAP: f32 = 70.0;
+/// Grid used by "Snap" (board units).
+const GRID: f32 = 20.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
@@ -55,6 +58,8 @@ pub enum Tool {
     Spotlight,
     /// Hides everything below the pointer, to try an answer before seeing it.
     Curtain,
+    /// Click, type, Enter: a text note as the student's own ink.
+    Text,
 }
 
 /// Outline of a shape dragged from `a` to `b`, as ordinary ink (so undo and eraser work on it).
@@ -83,6 +88,41 @@ struct Stroke_ {
     pts: Vec<Pos2>, // board coordinates
     color: Color32,
     width: f32,
+    dashed: bool,
+    /// Translucent fill (closed Box / Oval only).
+    fill: bool,
+    /// A text note or shape label. `pts[0]` is the left-centre of the text, `width` the font size.
+    text: Option<String>,
+    /// Non-zero: strokes of one inserted shape / text label. They are erased, undone and moved together.
+    group: u64,
+}
+
+impl Stroke_ {
+    fn new(pts: Vec<Pos2>, color: Color32, width: f32) -> Stroke_ {
+        Stroke_ { pts, color, width, dashed: false, fill: false, text: None, group: 0 }
+    }
+    /// Text centred horizontally on `center`. The two points span the text so the eraser can hit it.
+    fn text(center: Pos2, s: &str, size: f32, color: Color32, group: u64) -> Stroke_ {
+        let len = s.chars().count() as f32 * size * 0.55;
+        let left = Pos2::new(center.x - len / 2.0, center.y);
+        Stroke_ { text: Some(s.to_string()), group, ..Stroke_::new(vec![left, Pos2::new(left.x + len, left.y)], color, size) }
+    }
+}
+
+/// Serializable copy of a stroke, for "Save notes".
+#[derive(Serialize, Deserialize)]
+struct NoteSave {
+    pts: Vec<[f32; 2]>,
+    color: [u8; 4],
+    width: f32,
+    #[serde(default)]
+    dashed: bool,
+    #[serde(default)]
+    fill: bool,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    group: u64,
 }
 
 pub struct Board {
@@ -90,6 +130,16 @@ pub struct Board {
     redo: Vec<Stroke_>,
     current: Option<Stroke_>,
     shape_from: Pos2,
+    next_group: u64,
+    text_at: Option<Pos2>,
+    text_buf: String,
+    text_focus: bool,
+    /// Snap Line / Box / Oval / Arrow corners to a grid.
+    pub snap: bool,
+    /// New lines, boxes, ovals and arrows are dashed.
+    pub dashed: bool,
+    /// New boxes and ovals get a translucent fill.
+    pub fill: bool,
     /// 0 = squares, 1 = ruled lines, 2 = dots.
     paper: u8,
     /// Set by "Show all"; applied on the next frame.
@@ -145,6 +195,13 @@ impl Default for Board {
             redo: vec![],
             current: None,
             shape_from: Pos2::ZERO,
+            next_group: 0,
+            text_at: None,
+            text_buf: String::new(),
+            text_focus: false,
+            snap: false,
+            dashed: false,
+            fill: false,
             paper: 0,
             want_all: false,
             timer_end: None,
@@ -194,12 +251,20 @@ impl Board {
         !self.strokes.is_empty()
     }
     pub fn undo(&mut self) {
-        if let Some(s) = self.strokes.pop() {
+        let Some(s) = self.strokes.pop() else { return };
+        let g = s.group;
+        self.redo.push(s);
+        while g != 0 && self.strokes.last().is_some_and(|l| l.group == g) {
+            let s = self.strokes.pop().unwrap();
             self.redo.push(s);
         }
     }
     pub fn redo(&mut self) {
-        if let Some(s) = self.redo.pop() {
+        let Some(s) = self.redo.pop() else { return };
+        let g = s.group;
+        self.strokes.push(s);
+        while g != 0 && self.redo.last().is_some_and(|l| l.group == g) {
+            let s = self.redo.pop().unwrap();
             self.strokes.push(s);
         }
     }
@@ -242,6 +307,7 @@ impl Board {
             ui.selectable_value(&mut self.tool, Tool::Rectangle, "Box");
             ui.selectable_value(&mut self.tool, Tool::Ellipse, "Oval");
             ui.selectable_value(&mut self.tool, Tool::Arrow, "Arrow");
+            ui.selectable_value(&mut self.tool, Tool::Text, "T Text").on_hover_text("Click on the board, type, press Enter (T)");
             ui.selectable_value(&mut self.tool, Tool::Laser, "Laser");
             ui.selectable_value(&mut self.tool, Tool::Ruler, "Ruler");
             ui.selectable_value(&mut self.tool, Tool::Spotlight, "Spotlight");
@@ -265,7 +331,11 @@ impl Board {
                 }
             }
             ui.separator();
-            ui.add(egui::Slider::new(&mut self.width, 1.0..=12.0).show_value(false)).on_hover_text("Stroke width");
+            ui.add(egui::Slider::new(&mut self.width, 1.0..=12.0).show_value(false)).on_hover_text("Stroke width (also text size)");
+            ui.checkbox(&mut self.dashed, "Dashed").on_hover_text("Lines, boxes, ovals and arrows are drawn dashed");
+            ui.checkbox(&mut self.fill, "Fill").on_hover_text("Boxes and ovals get a light fill");
+            ui.checkbox(&mut self.snap, "Snap")
+                .on_hover_text("Snap corners to a grid. Hold Shift for straight lines (15° steps) and perfect squares/circles.");
             ui.separator();
             if ui.add_enabled(self.can_undo(), egui::Button::new("↶")).on_hover_text("Undo").clicked() {
                 self.undo();
@@ -273,6 +343,40 @@ impl Board {
             if ui.add_enabled(self.can_redo(), egui::Button::new("↷")).on_hover_text("Redo").clicked() {
                 self.redo();
             }
+            let has = self.has_notes();
+            ui.menu_button("Shape ▾", |ui| {
+                ui.add_enabled_ui(has, |ui| {
+                    ui.label("Acts on the last thing you drew or inserted");
+                    if ui.button("Rotate 15°").clicked() {
+                        self.rotate_last(15.0);
+                        ui.close();
+                    }
+                    if ui.button("Rotate 90°").clicked() {
+                        self.rotate_last(90.0);
+                        ui.close();
+                    }
+                    if ui.button("Flip left-right").clicked() {
+                        self.transform_last(|v| Vec2::new(-v.x, v.y), 1.0);
+                        ui.close();
+                    }
+                    if ui.button("Flip up-down").clicked() {
+                        self.transform_last(|v| Vec2::new(v.x, -v.y), 1.0);
+                        ui.close();
+                    }
+                    if ui.button("Bigger").clicked() {
+                        self.transform_last(|v| v * 1.25, 1.25);
+                        ui.close();
+                    }
+                    if ui.button("Smaller").clicked() {
+                        self.transform_last(|v| v * 0.8, 0.8);
+                        ui.close();
+                    }
+                    if ui.button("Duplicate").clicked() {
+                        self.duplicate_last();
+                        ui.close();
+                    }
+                });
+            });
             if ui.add_enabled(self.has_notes(), egui::Button::new("🗑 Clear my notes")).clicked() {
                 self.clear_notes();
             }
@@ -341,7 +445,7 @@ impl Board {
             return;
         }
         for (key, tool) in [(Key::V, Tool::Cursor), (Key::P, Tool::Pen), (Key::H, Tool::Highlighter), (Key::E, Tool::Eraser),
-            (Key::L, Tool::Line), (Key::B, Tool::Rectangle), (Key::O, Tool::Ellipse), (Key::A, Tool::Arrow), (Key::X, Tool::Laser), (Key::R, Tool::Ruler), (Key::S, Tool::Spotlight), (Key::C, Tool::Curtain)] {
+            (Key::L, Tool::Line), (Key::B, Tool::Rectangle), (Key::O, Tool::Ellipse), (Key::A, Tool::Arrow), (Key::T, Tool::Text), (Key::X, Tool::Laser), (Key::R, Tool::Ruler), (Key::S, Tool::Spotlight), (Key::C, Tool::Curtain)] {
             if pressed(key) {
                 self.tool = tool;
             }
@@ -443,6 +547,7 @@ impl Board {
                 Tool::Cursor => ui.ctx().set_cursor_icon(if panning { CursorIcon::Grabbing } else { CursorIcon::Grab }),
                 Tool::Pen | Tool::Highlighter | Tool::Line | Tool::Rectangle | Tool::Ellipse | Tool::Arrow
                 | Tool::Ruler | Tool::Laser | Tool::Spotlight | Tool::Curtain => ui.ctx().set_cursor_icon(CursorIcon::Crosshair),
+                Tool::Text => ui.ctx().set_cursor_icon(CursorIcon::Text),
                 Tool::Eraser => {}
             }
         }
@@ -535,8 +640,36 @@ impl Board {
 
         // Student ink on top.
         for s in self.strokes.iter().chain(self.current.iter()) {
-            let pts: Vec<Pos2> = s.pts.iter().map(|p| xf.p(p.x, p.y)).collect();
-            draw_ink(&clip, &pts, s.color, s.width * xf.s);
+            draw_stroke(&clip, &xf, s);
+        }
+
+        // Text entry box for the Text tool.
+        if let Some(at) = self.text_at {
+            let (mut commit, mut cancel) = (false, false);
+            egui::Area::new(egui::Id::new("board_text_entry"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(xf.p(at.x, at.y))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.text_buf).hint_text("Type, then Enter").desired_width(240.0));
+                        if self.text_focus {
+                            r.request_focus();
+                            self.text_focus = false;
+                        }
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            commit = true;
+                        }
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            cancel = true;
+                        }
+                    });
+                });
+            if commit {
+                self.commit_text();
+            } else if cancel {
+                self.text_at = None;
+                self.text_buf.clear();
+            }
         }
 
         if self.tool != Tool::Cursor && !panning && !scrolled {
@@ -610,6 +743,17 @@ impl Board {
 
     fn handle_input(&mut self, resp: &egui::Response, xf: &Xf, board_rect: Rect) {
         let pos = resp.interact_pointer_pos();
+        if self.tool == Tool::Text {
+            if resp.clicked_by(egui::PointerButton::Primary) {
+                if let Some(p) = pos.filter(|p| board_rect.contains(*p)) {
+                    self.commit_text();
+                    self.text_at = Some(xf.to_board(p));
+                    self.text_focus = true;
+                }
+            }
+            return;
+        }
+        let shift = resp.ctx.input(|i| i.modifiers.shift);
         if resp.drag_started_by(egui::PointerButton::Primary) {
             if let Some(p) = pos.filter(|p| board_rect.contains(*p)) {
                 let b = xf.to_board(p);
@@ -618,8 +762,14 @@ impl Board {
                     Tool::Cursor | Tool::Laser | Tool::Ruler | Tool::Spotlight | Tool::Curtain => {}
                     _ => {
                         let (color, width) = self.ink();
+                        let is_shape = matches!(self.tool, Tool::Line | Tool::Rectangle | Tool::Ellipse | Tool::Arrow);
+                        let b = if is_shape { self.snap_pt(b) } else { b };
                         self.shape_from = b;
-                        self.current = Some(Stroke_ { pts: vec![b], color, width });
+                        self.current = Some(Stroke_ {
+                            dashed: self.dashed && is_shape,
+                            fill: self.fill && matches!(self.tool, Tool::Rectangle | Tool::Ellipse),
+                            ..Stroke_::new(vec![b], color, width)
+                        });
                     }
                 }
             }
@@ -630,8 +780,10 @@ impl Board {
                     Tool::Eraser => self.erase_at(b),
                     Tool::Cursor | Tool::Laser | Tool::Ruler | Tool::Spotlight | Tool::Curtain => {}
                     Tool::Line | Tool::Rectangle | Tool::Ellipse | Tool::Arrow => {
+                        let end = self.constrain(self.shape_from, b, shift);
+                        let (tool, from) = (self.tool, self.shape_from);
                         if let Some(c) = &mut self.current {
-                            c.pts = shape_points(self.tool, self.shape_from, b);
+                            c.pts = shape_points(tool, from, end);
                         }
                     }
                     _ => {
@@ -670,12 +822,221 @@ impl Board {
         }
     }
 
+    /// Erases the student's own ink only. The tutor's drawing lives in the lesson layer and is
+    /// never touched. Touching any part of an inserted shape removes the whole shape.
     fn erase_at(&mut self, p: Pos2) {
+        let hit = |s: &Stroke_| s.pts.windows(2).any(|w| dist_to_segment(p, w[0], w[1]) < ERASER_R + s.width * 0.5);
+        let groups: HashSet<u64> = self.strokes.iter().filter(|s| s.group != 0 && hit(s)).map(|s| s.group).collect();
         let before = self.strokes.len();
-        self.strokes.retain(|s| !s.pts.windows(2).any(|w| dist_to_segment(p, w[0], w[1]) < ERASER_R + s.width * 0.5));
+        self.strokes.retain(|s| !hit(s) && !(s.group != 0 && groups.contains(&s.group)));
         if self.strokes.len() != before {
             self.redo.clear();
         }
+    }
+
+    fn new_group(&mut self) -> u64 {
+        self.next_group += 1;
+        self.next_group
+    }
+
+    fn snap_pt(&self, p: Pos2) -> Pos2 {
+        if !self.snap {
+            return p;
+        }
+        Pos2::new((p.x / GRID).round() * GRID, (p.y / GRID).round() * GRID)
+    }
+
+    /// End point of a dragged shape: snapped to the grid and, with Shift, straightened.
+    fn constrain(&self, a: Pos2, b: Pos2, shift: bool) -> Pos2 {
+        let b = self.snap_pt(b);
+        if !shift {
+            return b;
+        }
+        let d = b - a;
+        match self.tool {
+            Tool::Rectangle | Tool::Ellipse => {
+                let m = d.x.abs().max(d.y.abs());
+                a + Vec2::new(m * d.x.signum(), m * d.y.signum())
+            }
+            Tool::Line | Tool::Arrow => {
+                let step = std::f32::consts::PI / 12.0;
+                let ang = (d.y.atan2(d.x) / step).round() * step;
+                a + Vec2::new(ang.cos(), ang.sin()) * d.length()
+            }
+            _ => b,
+        }
+    }
+
+    fn commit_text(&mut self) {
+        let s = std::mem::take(&mut self.text_buf);
+        if let Some(at) = self.text_at.take() {
+            let t = s.trim();
+            if !t.is_empty() {
+                let size = 14.0 + self.width * 3.0;
+                let half = t.chars().count() as f32 * size * 0.55 / 2.0;
+                self.strokes.push(Stroke_::text(Pos2::new(at.x + half, at.y), t, size, self.color, 0));
+                self.redo.clear();
+            }
+        }
+    }
+
+    /// Insert a ready-made shape in the middle of the current view, as the student's own ink:
+    /// the Eraser removes it (all of it at once), Undo removes it, and Shape ▾ can turn it.
+    pub fn insert_symbol(&mut self, kind: &str) -> bool {
+        let r = self.last_rect;
+        let c = (r.center() - r.min - self.offset) / self.scale.max(1e-4);
+        let w = (260.0 / self.scale.max(1e-4)).clamp(40.0, 2000.0);
+        let h = w * 0.8;
+        let Some(d) = crate::symbols::draw(kind, c.x, c.y, w, h) else { return false };
+        let g = self.new_group();
+        let (color, width) = (self.color, self.width.max(2.0));
+        for (pts, dashed) in d.lines {
+            let pts: Vec<Pos2> = pts.into_iter().map(|p| Pos2::new(p[0], p[1])).collect();
+            self.strokes.push(Stroke_ { dashed, group: g, ..Stroke_::new(pts, color, width) });
+        }
+        let fs = (w * 0.1).clamp(12.0, 40.0);
+        for (p, t) in d.texts {
+            self.strokes.push(Stroke_::text(Pos2::new(p[0], p[1]), t, fs * 1.4, color, g));
+        }
+        let label = kind.replace('_', " ");
+        self.strokes.push(Stroke_::text(Pos2::new(c.x, c.y + h / 2.0 + fs * 1.3), &label, fs, color, g));
+        self.redo.clear();
+        true
+    }
+
+    /// The last thing drawn: all strokes of the last inserted shape, or the last stroke.
+    fn last_span(&self) -> Option<std::ops::Range<usize>> {
+        let n = self.strokes.len();
+        if n == 0 {
+            return None;
+        }
+        let g = self.strokes[n - 1].group;
+        let mut i = n - 1;
+        if g != 0 {
+            while i > 0 && self.strokes[i - 1].group == g {
+                i -= 1;
+            }
+        }
+        Some(i..n)
+    }
+
+    /// Apply `f` to every point of the last drawn thing, relative to its centre. `size` scales text.
+    fn transform_last(&mut self, f: impl Fn(Vec2) -> Vec2, size: f32) {
+        let Some(span) = self.last_span() else { return };
+        let mut r = Rect::NOTHING;
+        for s in &self.strokes[span.clone()] {
+            for p in &s.pts {
+                r.extend_with(*p);
+            }
+        }
+        let c = r.center();
+        for s in &mut self.strokes[span] {
+            if let Some(t) = &s.text {
+                let m = Pos2::new((s.pts[0].x + s.pts[1].x) / 2.0, (s.pts[0].y + s.pts[1].y) / 2.0);
+                let nm = c + f(m - c);
+                s.width *= size;
+                let half = t.chars().count() as f32 * s.width * 0.55 / 2.0;
+                s.pts = vec![Pos2::new(nm.x - half, nm.y), Pos2::new(nm.x + half, nm.y)];
+            } else {
+                s.pts.iter_mut().for_each(|p| *p = c + f(*p - c));
+            }
+        }
+        self.redo.clear();
+    }
+
+    fn rotate_last(&mut self, degrees: f32) {
+        let (sn, cs) = degrees.to_radians().sin_cos();
+        self.transform_last(|v| Vec2::new(v.x * cs - v.y * sn, v.x * sn + v.y * cs), 1.0);
+    }
+
+    fn duplicate_last(&mut self) {
+        let Some(span) = self.last_span() else { return };
+        let g = if self.strokes[span.start].group != 0 { self.new_group() } else { 0 };
+        let copies: Vec<Stroke_> = self.strokes[span]
+            .iter()
+            .cloned()
+            .map(|mut s| {
+                s.pts.iter_mut().for_each(|p| *p += Vec2::splat(30.0));
+                if s.group != 0 {
+                    s.group = g;
+                }
+                s
+            })
+            .collect();
+        self.strokes.extend(copies);
+        self.redo.clear();
+    }
+
+    // ---- notes: save / load / export
+
+    pub fn notes_json(&self) -> String {
+        let v: Vec<NoteSave> = self.strokes.iter().map(|s| NoteSave {
+            pts: s.pts.iter().map(|p| [p.x, p.y]).collect(),
+            color: s.color.to_array(),
+            width: s.width,
+            dashed: s.dashed,
+            fill: s.fill,
+            text: s.text.clone(),
+            group: s.group,
+        }).collect();
+        serde_json::to_string_pretty(&v).unwrap_or_default()
+    }
+
+    /// Adds saved notes to the board; returns how many strokes were added.
+    pub fn load_notes_json(&mut self, json: &str) -> Result<usize, String> {
+        let v: Vec<NoteSave> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let base = self.next_group;
+        let mut top = 0;
+        let n = v.len();
+        for s in v {
+            if s.pts.len() < 2 {
+                continue;
+            }
+            top = top.max(s.group);
+            self.strokes.push(Stroke_ {
+                pts: s.pts.iter().map(|p| Pos2::new(p[0], p[1])).collect(),
+                color: Color32::from_rgba_premultiplied(s.color[0], s.color[1], s.color[2], s.color[3]),
+                width: s.width,
+                dashed: s.dashed,
+                fill: s.fill,
+                text: s.text,
+                group: if s.group == 0 { 0 } else { base + s.group },
+            });
+        }
+        self.next_group = base + top;
+        self.redo.clear();
+        Ok(n)
+    }
+
+    /// The student's notes alone as an SVG picture.
+    pub fn notes_svg(&self) -> Option<String> {
+        let b = self.ink_bounds()?;
+        let (x0, y0) = (b[0] - 30.0, b[1] - 30.0);
+        let (w, h) = (b[2] - b[0] + 60.0, b[3] - b[1] + 60.0);
+        let mut out = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{x0} {y0} {w} {h}\" width=\"{w}\" height=\"{h}\" font-family=\"sans-serif\">\n<rect x=\"{x0}\" y=\"{y0}\" width=\"{w}\" height=\"{h}\" fill=\"#fff\"/>\n"
+        );
+        for s in &self.strokes {
+            let [r, g, bl, a] = s.color.to_srgba_unmultiplied();
+            let paint = format!("#{r:02x}{g:02x}{bl:02x}");
+            if let Some(t) = &s.text {
+                let esc = t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                out.push_str(&format!(
+                    "<text x=\"{}\" y=\"{}\" font-size=\"{}\" dominant-baseline=\"middle\" fill=\"{paint}\">{esc}</text>\n",
+                    s.pts[0].x, s.pts[0].y, s.width
+                ));
+                continue;
+            }
+            let list: Vec<String> = s.pts.iter().map(|p| format!("{},{}", p.x, p.y)).collect();
+            let fill = if s.fill { format!("{paint}\" fill-opacity=\"0.2") } else { "none".into() };
+            let dash = if s.dashed { " stroke-dasharray=\"8 6\"" } else { "" };
+            out.push_str(&format!(
+                "<polyline points=\"{}\" stroke=\"{paint}\" stroke-opacity=\"{:.2}\" stroke-width=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"{fill}\"{dash}/>\n",
+                list.join(" "), a as f32 / 255.0, s.width
+            ));
+        }
+        out.push_str("</svg>\n");
+        Some(out)
     }
 }
 
@@ -689,6 +1050,26 @@ fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     }
     let t = (((p - a).dot(ab)) / l2).clamp(0.0, 1.0);
     p.distance(a + ab * t)
+}
+
+fn draw_stroke(painter: &egui::Painter, xf: &Xf, s: &Stroke_) {
+    if let Some(t) = &s.text {
+        if let Some(p) = s.pts.first() {
+            painter.text(xf.p(p.x, p.y), Align2::LEFT_CENTER, t, board_font((s.width * xf.s).max(1.0)), s.color);
+        }
+        return;
+    }
+    let pts: Vec<Pos2> = s.pts.iter().map(|p| xf.p(p.x, p.y)).collect();
+    let w = (s.width * xf.s).max(1.0);
+    if s.fill && pts.len() > 2 {
+        let c = s.color;
+        painter.add(Shape::convex_polygon(pts.clone(), Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 50), Stroke::NONE));
+    }
+    if s.dashed && pts.len() >= 2 {
+        painter.extend(Shape::dashed_line(&pts, Stroke::new(w, s.color), (w * 3.0).max(6.0), (w * 2.0).max(4.0)));
+    } else {
+        draw_ink(painter, &pts, s.color, s.width * xf.s);
+    }
 }
 
 fn draw_ink(painter: &egui::Painter, pts: &[Pos2], color: Color32, width: f32) {
@@ -1238,11 +1619,55 @@ mod tests {
     #[test]
     fn undo_redo() {
         let mut b = Board::default();
-        b.strokes.push(Stroke_ { pts: vec![Pos2::ZERO, Pos2::new(1.0, 1.0)], color: INK, width: 2.0 });
+        b.strokes.push(Stroke_::new(vec![Pos2::ZERO, Pos2::new(1.0, 1.0)], INK, 2.0));
         b.undo();
         assert!(!b.can_undo() && b.can_redo());
         b.redo();
         assert!(b.can_undo());
+    }
+
+    #[test]
+    fn inserted_shape_is_erasable_as_a_whole() {
+        let mut b = Board::default();
+        assert!(b.insert_symbol("beam"));
+        assert!(!b.insert_symbol("no_such_shape"));
+        let n = b.strokes.len();
+        assert!(n > 2 && b.strokes.iter().all(|s| s.group == 1));
+        let p = b.strokes[0].pts[0];
+        b.erase_at(p);
+        assert!(b.strokes.is_empty());
+        b.undo();
+        assert!(b.strokes.is_empty()); // erasing is not undoable, like before
+    }
+
+    #[test]
+    fn undo_removes_whole_shape_and_redo_restores_it() {
+        let mut b = Board::default();
+        b.insert_symbol("gear");
+        let n = b.strokes.len();
+        b.undo();
+        assert!(b.strokes.is_empty() && b.redo.len() == n);
+        b.redo();
+        assert_eq!(b.strokes.len(), n);
+    }
+
+    #[test]
+    fn notes_round_trip() {
+        let mut b = Board::default();
+        b.insert_symbol("spring");
+        let json = b.notes_json();
+        let mut c = Board::default();
+        assert_eq!(c.load_notes_json(&json).unwrap(), b.strokes.len());
+        assert!(c.notes_svg().unwrap().contains("<polyline"));
+    }
+
+    #[test]
+    fn rotate_keeps_centre() {
+        let mut b = Board::default();
+        b.strokes.push(Stroke_::new(vec![Pos2::new(0.0, 0.0), Pos2::new(10.0, 0.0)], INK, 2.0));
+        b.rotate_last(90.0);
+        let p = &b.strokes[0].pts;
+        assert!((p[0].x - 5.0).abs() < 1e-3 && (p[0].y + 5.0).abs() < 1e-3);
     }
 
     #[test]

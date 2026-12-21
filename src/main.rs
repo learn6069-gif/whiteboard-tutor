@@ -13,6 +13,8 @@ mod prompt;
 mod expr;
 mod scene;
 mod search;
+mod symbols;
+mod extras;
 
 
 fn main() -> eframe::Result {

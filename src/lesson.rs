@@ -635,6 +635,8 @@ pub enum Op {
         #[serde(default, deserialize_with = "de_strs")]
         labels: Vec<String>,
     },
+    /// A ready-made shape or sign from `symbols.rs`, centred at (x, y).
+    Shape { kind: String, x: f32, y: f32, #[serde(default)] w: f32, #[serde(default)] h: f32, #[serde(default)] label: String, #[serde(default)] color: Option<String> },
     Solid { kind: String, x: f32, y: f32, r: f32, #[serde(default)] h: f32, #[serde(default)] label: String },
     Venn {
         #[serde(default)]
@@ -802,6 +804,7 @@ impl Op {
                 | Op::Device { .. }
                 | Op::Model3d { .. }
                 | Op::Solid { .. }
+                | Op::Shape { .. }
                 | Op::Svg { .. }
                 | Op::Timeline { .. }
                 | Op::Bar { .. }
@@ -872,6 +875,7 @@ impl Op {
             Op::Device { .. } => "device",
             Op::Model3d { .. } => "model3d",
             Op::Solid { .. } => "solid",
+            Op::Shape { .. } => "shape",
             Op::Svg { .. } => "svg",
             Op::Timeline { .. } => "timeline",
             Op::Bar { .. } => "bar",

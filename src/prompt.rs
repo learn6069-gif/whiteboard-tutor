@@ -152,6 +152,7 @@ Any op with a "graph" field uses graph coordinates; without it, board coordinate
 - {"type":"device","kind":"npn","x":500,"y":300,"label":"Q1"}   pins relative to (x,y): npn pnp base(-40,0) collector(20,-40) emitter(20,40); nmos pmos gate(-40,0) drain(20,-40) source(20,40); opamp minus(-50,-18) plus(-50,18) out(50,0); and or nand nor xor inputs(-50,-15),(-50,15) out(50,0); not in(-50,0) out(50,0)
 - {"type":"model3d","x":300,"y":350,"scale":180,"points":[[0,0,0],[1,0,0],[1,1,0],[0,1,0]],"edges":[[0,1],[1,2],[2,3],[3,0]],"hidden":[],"dots":[0,1,2,3],"labels":["O"]}   any 3D wireframe (y up; x,y = screen position of the origin): prisms, pyramids, axes, planes, crystal unit cells (dots = atoms). hidden edges are dashed
 - {"type":"solid","kind":"cylinder","x":500,"y":300,"r":80,"h":200,"label":"billet"}   kind: cylinder cone sphere, centred at x,y
+- {"type":"shape","kind":"beam","x":500,"y":300,"w":300,"h":100,"label":"AB"}   ready-made drawing centred at x,y. kind: parallelogram trapezium rhombus kite semicircle sector annulus star cross cube cuboid pyramid prism frustum hemisphere pin_support roller_support fixed_support beam point_load udl moment spring damper gear pulley ground fuse voltmeter ammeter motor generator transformer valve pump tank heat_exchanger convex_lens concave_lens concave_mirror incline pendulum benzene beaker flask warning_sign high_voltage_sign prohibition_sign mandatory_sign brace matrix_brackets axes3d north_arrow
 - Metallurgy: for TTT/CCT curves make the graph x axis log10(time in seconds) and say so in xlabel. Phase diagrams: graph, plot or segment for boundaries, label for regions.
 - {"type":"highlight","x":40,"y":40,"w":200,"h":36,"color":"yellow"}   translucent marker behind/over text
 
@@ -276,7 +277,7 @@ mod tests {
     #[test]
     fn every_op_and_edit_is_documented() {
         for name in [
-            "text", "frac", "line", "arrow", "rect", "ellipse", "path", "arc", "highlight", "graph", "plot", "param", "area", "point", "segment", "label", "polygon", "regular_polygon", "triangle", "circle", "angle", "number_line", "table", "venn", "component", "device", "model3d", "solid", "svg", "timeline", "bar", "pie", "node", "connect", "dimension", "erase", "move", "scale", "recolor", "set_text", "mark",
+            "text", "frac", "line", "arrow", "rect", "ellipse", "path", "arc", "highlight", "graph", "plot", "param", "area", "point", "segment", "label", "polygon", "regular_polygon", "triangle", "circle", "angle", "number_line", "table", "venn", "component", "device", "model3d", "solid", "shape", "svg", "timeline", "bar", "pie", "node", "connect", "dimension", "erase", "move", "scale", "recolor", "set_text", "mark",
         ] {
             assert!(LESSON_SYSTEM_PROMPT.contains(&format!("\"type\":\"{name}\"")), "the prompt does not document \"{name}\"");
         }

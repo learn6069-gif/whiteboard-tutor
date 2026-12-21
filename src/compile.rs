@@ -321,6 +321,7 @@ impl Ctx {
             Op::Device { .. } => self.device(op),
             Op::Model3d { .. } => self.model3d(op),
             Op::Solid { .. } => self.solid(op),
+            Op::Shape { .. } => self.shape(op),
             Op::Svg { .. } => self.svg(op),
             Op::Timeline { .. } => self.timeline(op),
             Op::Bar { .. } => self.bar(op),
@@ -1092,6 +1093,23 @@ impl Ctx {
         out.extend(dots.iter().filter_map(|&i| pts.get(i)).map(|p| dot(*p, 9.0, PALETTE[0], false)));
         for (p, l) in pts.iter().zip(labels).filter(|(_, l)| !l.is_empty()) {
             out.push(text_c(p[0] + 14.0, p[1] - 12.0, l, 20.0, INK_HEX, "left", false));
+        }
+        out
+    }
+
+    fn shape(&mut self, op: &Op) -> Vec<Op> {
+        let Op::Shape { kind, x, y, w, h, label, color } = op else { return vec![] };
+        let w = if *w > 0.0 { *w } else { 120.0 };
+        let h = if *h > 0.0 { *h } else { w };
+        let c = col(color, INK_HEX);
+        let Some(d) = crate::symbols::draw(&kind.to_ascii_lowercase(), *x, *y, w, h) else {
+            self.warn(format!("unknown shape \"{kind}\""));
+            return vec![];
+        };
+        let mut out: Vec<Op> = d.lines.into_iter().map(|(p, dashed)| polyline(p, &c, 2.5, dashed)).collect();
+        out.extend(d.texts.iter().map(|(p, t)| text_c(p[0], p[1], t, 24.0, &c, "center", true)));
+        if !label.is_empty() {
+            out.push(text_c(*x, y + h / 2.0 + 28.0, label, 22.0, &c, "center", false));
         }
         out
     }

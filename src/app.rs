@@ -784,6 +784,37 @@ impl App {
                         self.load_lesson();
                         ui.close();
                     }
+                    if ui.add_enabled(self.lesson.is_some(), egui::Button::new("Export drawing (SVG)…")).clicked() {
+                        self.export_svg();
+                        ui.close();
+                    }
+                });
+                ui.menu_button("Insert shape", |ui| {
+                    for &(group, kinds) in crate::extras::SHAPES {
+                        ui.menu_button(group, |ui| {
+                            for kind in kinds.split_whitespace() {
+                                if ui.button(kind.replace('_', " ")).clicked() {
+                                    self.insert_shape(kind);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                });
+                ui.menu_button("My notes", |ui| {
+                    let has = self.board.has_notes();
+                    if ui.add_enabled(has, egui::Button::new("Save my notes…")).clicked() {
+                        self.save_notes();
+                        ui.close();
+                    }
+                    if ui.button("Load notes…").clicked() {
+                        self.load_notes();
+                        ui.close();
+                    }
+                    if ui.add_enabled(has, egui::Button::new("Export my notes (SVG)…")).clicked() {
+                        self.export_notes_svg();
+                        ui.close();
+                    }
                 });
                 if let Some(d) = &self.doc {
                     ui.label(RichText::new(&d.name).strong());
@@ -1458,6 +1489,56 @@ impl App {
         }
         if cancel || !open {
             self.show_settings = false;
+        }
+    }
+
+    /// Add a shape in its own area of the board, without asking the AI.
+    /// Inserted shapes are the student's own ink (erasable), not part of the AI lesson.
+    fn insert_shape(&mut self, kind: &str) {
+        if self.board.insert_symbol(kind) {
+            self.say(format!("Added {} to the board. Erase it with the Eraser, or turn it with Shape ▾.", kind.replace('_', " ")));
+        }
+    }
+
+    fn save_notes(&mut self) {
+        if !self.board.has_notes() {
+            return;
+        }
+        if let Some(p) = rfd::FileDialog::new().set_file_name("my-notes.notes.json").add_filter("Notes", &["json"]).save_file() {
+            match std::fs::write(&p, self.board.notes_json()) {
+                Ok(()) => self.say(format!("Saved {}", p.display())),
+                Err(e) => self.error = Some(format!("Save failed: {e}")),
+            }
+        }
+    }
+
+    fn load_notes(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().add_filter("Notes", &["json"]).pick_file() {
+            match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| self.board.load_notes_json(&s)) {
+                Ok(n) => self.say(format!("Loaded {n} strokes from {}", p.display())),
+                Err(e) => self.error = Some(format!("Could not load notes: {e}")),
+            }
+        }
+    }
+
+    fn export_notes_svg(&mut self) {
+        let Some(svg) = self.board.notes_svg() else { return };
+        if let Some(p) = rfd::FileDialog::new().set_file_name("my-notes.svg").add_filter("SVG picture", &["svg"]).save_file() {
+            match std::fs::write(&p, svg) {
+                Ok(()) => self.say(format!("Saved {}", p.display())),
+                Err(e) => self.error = Some(format!("Export failed: {e}")),
+            }
+        }
+    }
+
+    fn export_svg(&mut self) {
+        let Some(l) = &self.lesson else { return };
+        let svg = crate::extras::to_svg(l);
+        if let Some(p) = rfd::FileDialog::new().set_file_name("drawing.svg").add_filter("SVG picture", &["svg"]).save_file() {
+            match std::fs::write(&p, svg) {
+                Ok(()) => self.say(format!("Saved {}", p.display())),
+                Err(e) => self.error = Some(format!("Export failed: {e}")),
+            }
         }
     }
 
