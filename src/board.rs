@@ -1759,10 +1759,15 @@ fn draw_op(p: &egui::Painter, ctx: &egui::Context, xf: &Xf, op: &Op, prog: f32) 
             if *closed && prog >= 1.0 {
                 if let Some(fc) = fill_color(fill) {
                     let model_points: Vec<crate::geom::P2> = pts.iter().map(|q| [q.x, q.y]).collect();
-                    for tri in crate::geom::triangulate(&model_points) {
-                        let tri_points = vec![pts[tri[0]], pts[tri[1]], pts[tri[2]]];
-                        p.add(Shape::convex_polygon(tri_points, fc, Stroke::NONE));
+                    // One mesh: separate feathered triangles make spikes on thin slivers.
+                    let mut mesh = egui::epaint::Mesh::default();
+                    for q in &pts {
+                        mesh.colored_vertex(*q, fc);
                     }
+                    for tri in crate::geom::triangulate(&model_points) {
+                        mesh.add_triangle(tri[0] as u32, tri[1] as u32, tri[2] as u32);
+                    }
+                    p.add(Shape::mesh(mesh));
                 }
             }
             if *closed {
