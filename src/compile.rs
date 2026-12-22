@@ -219,7 +219,7 @@ fn emit(b: crate::mathtext::Bx, x: f32, y: f32, c: &str) -> Vec<Op> {
     b.items
         .into_iter()
         .map(|it| match it {
-            crate::mathtext::Item::Text { x: tx, base: tb, size, text } => text_c(x + tx, base + tb - size * 0.85, &text, size, c, "left", false),
+            crate::mathtext::Item::Text { x: tx, base: tb, size, text } => text_c(x + tx, base + tb - size * 0.3, &text, size, c, "left", false),
             crate::mathtext::Item::Line(p) => polyline(p.iter().map(|p| [x + p[0], base + p[1]]).collect(), c, 2.0, false),
         })
         .collect()
