@@ -90,6 +90,118 @@ fn write(out: &mut String, op: &Op) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Printable handout: one A4 sheet (1240 x 1754 px, 150 dpi) per board, then the narration
+// ---------------------------------------------------------------------------------------------
+
+const PW: f32 = 1240.0;
+const PH: f32 = 1754.0;
+const M: f32 = 70.0;
+
+fn wrap(s: &str, max: usize) -> Vec<String> {
+    let mut lines = vec![];
+    let mut cur = String::new();
+    for w in s.split_whitespace() {
+        if !cur.is_empty() && cur.chars().count() + 1 + w.chars().count() > max {
+            lines.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(w);
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+struct Sheet {
+    out: String,
+    y: f32,
+}
+
+fn new_sheet(title: &str, doc: &str, page: Option<usize>, whole_mark: Option<[u8; 3]>, cont: bool) -> Sheet {
+    let mut s = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {PW} {PH}\" width=\"{PW}\" height=\"{PH}\" font-family=\"sans-serif\">\n<rect width=\"{PW}\" height=\"{PH}\" fill=\"#fff\"/>\n"
+    );
+    s.push_str(&format!(
+        "<text x=\"{M}\" y=\"78\" font-size=\"34\" font-weight=\"bold\" fill=\"#222\">{}{}</text>\n",
+        esc(title),
+        if cont { " (continued)" } else { "" }
+    ));
+    if !doc.is_empty() {
+        s.push_str(&format!("<text x=\"{M}\" y=\"108\" font-size=\"20\" fill=\"#6e768a\">{}</text>\n", esc(doc)));
+    }
+    if let Some(p) = page {
+        let label = format!("p. {}", p + 1);
+        s.push_str(&format!("<text x=\"{}\" y=\"78\" font-size=\"34\" text-anchor=\"end\" fill=\"#6e768a\">{label}</text>\n", PW - M));
+        if let Some([r, g, b]) = whole_mark {
+            let cx = PW - M - label.chars().count() as f32 * 20.0 - 30.0;
+            s.push_str(&format!("<circle cx=\"{cx}\" cy=\"66\" r=\"12\" fill=\"#{r:02x}{g:02x}{b:02x}\"/>\n"));
+        }
+    }
+    s.push_str(&format!("<line x1=\"{M}\" y1=\"126\" x2=\"{}\" y2=\"126\" stroke=\"#c9ced8\" stroke-width=\"2\"/>\n", PW - M));
+    Sheet { out: s, y: 152.0 }
+}
+
+fn finish(mut s: Sheet) -> String {
+    s.out.push_str(&format!(
+        "<text x=\"{}\" y=\"{}\" font-size=\"18\" text-anchor=\"middle\" fill=\"#98a0b3\">Whiteboard Tutor handout · sheet @@N@@ of @@T@@</text>\n</svg>\n",
+        PW / 2.0, PH - 36.0
+    ));
+    s.out
+}
+
+/// SVG for every sheet of the handout: each board with its "p. N" label, the student's notes and
+/// weak-area marks layered on it, and the narration as numbered captions underneath.
+pub fn handout_pages(l: &Lesson, board: &crate::board::Board, doc: &str) -> Vec<String> {
+    let mut pages: Vec<String> = vec![];
+    for b in crate::board::export_boards(l) {
+        let whole = board.marks.iter().find(|a| a.rect.is_none() && Some(a.page) == b.page).map(|a| a.mark.rgb());
+        let mut sh = new_sheet(&l.title, doc, b.page, whole, false);
+
+        let (x0, y0) = (b.bounds[0] - 30.0, b.bounds[1] - 30.0);
+        let (vw, vh) = ((b.bounds[2] - b.bounds[0] + 60.0).max(200.0), (b.bounds[3] - b.bounds[1] + 60.0).max(150.0));
+        let w = PW - 2.0 * M;
+        let h = (w * vh / vw).min(1000.0);
+        let mut body = String::new();
+        for (shift, ops) in &b.objects {
+            body.push_str(&format!("<g transform=\"translate({} {})\">\n", shift[0], shift[1]));
+            ops.iter().for_each(|o| write(&mut body, o));
+            body.push_str("</g>\n");
+        }
+        body.push_str(&board.overlay_svg_in([x0, y0, x0 + vw, y0 + vh]));
+        sh.out.push_str(&format!(
+            "<rect x=\"{M}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" fill=\"#fffffd\" stroke=\"#c9ced8\" stroke-width=\"2\"/>\n<svg x=\"{M}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" viewBox=\"{x0} {y0} {vw} {vh}\" preserveAspectRatio=\"xMidYMid meet\">\n{body}</svg>\n",
+            y = sh.y
+        ));
+        sh.y += h + 44.0;
+
+        let caps: Vec<&str> = b.steps.clone().map(|i| l.narration(i).trim()).filter(|t| !t.is_empty()).collect();
+        if !caps.is_empty() {
+            sh.out.push_str(&format!("<text x=\"{M}\" y=\"{}\" font-size=\"24\" font-weight=\"bold\" fill=\"#333\">What was said</text>\n", sh.y));
+            sh.y += 20.0;
+        }
+        for (k, t) in caps.iter().enumerate() {
+            let lines = wrap(&format!("{}. {}", k + 1, t), 88);
+            let need = lines.len() as f32 * 30.0 + 14.0;
+            if sh.y + need > PH - M - 30.0 {
+                pages.push(finish(sh));
+                sh = new_sheet(&l.title, doc, b.page, whole, true);
+            }
+            for ln in lines {
+                sh.out.push_str(&format!("<text x=\"{M}\" y=\"{}\" font-size=\"22\" fill=\"#333\">{}</text>\n", sh.y + 22.0, esc(&ln)));
+                sh.y += 30.0;
+            }
+            sh.y += 14.0;
+        }
+        pages.push(finish(sh));
+    }
+    let total = pages.len().to_string();
+    pages.iter().enumerate().map(|(i, p)| p.replace("@@N@@", &(i + 1).to_string()).replace("@@T@@", &total)).collect()
+}
+
 /// The current drawing area of the lesson as a standalone SVG picture.
 pub fn to_svg(l: &Lesson) -> String {
     let ops: Vec<Op> = crate::scene::final_scene(l).into_iter().flat_map(|o| o.ops).collect();

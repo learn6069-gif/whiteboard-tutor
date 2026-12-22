@@ -277,6 +277,15 @@ pub fn pdf_page_count(cfg: &ToolCfg, pdf: &Path) -> Result<usize> {
         .ok_or_else(|| anyhow!("pdfinfo did not report a page count"))
 }
 
+/// Raw `pdfinfo` output (title, author, creation/modification dates ...). Empty when unavailable.
+pub fn pdf_info_text(cfg: &ToolCfg, pdf: &Path) -> String {
+    exec(cfg, Tool::Pdfinfo, &[os(abs(pdf))], Duration::from_secs(60))
+        .ok()
+        .filter(|o| o.ok)
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
 /// The text layer of every page (`pdftotext`), `pages` entries long. Pages without text give "".
 pub fn pdf_texts(cfg: &ToolCfg, pdf: &Path, pages: usize) -> Result<Vec<String>> {
     let mut args = vec![os("-enc"), os("UTF-8"), os("-f"), os("1"), os("-l"), os(pages.to_string())];

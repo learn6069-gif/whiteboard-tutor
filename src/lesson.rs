@@ -48,6 +48,9 @@ pub struct Step {
     pub place: String,
     #[serde(default)]
     pub ops: Vec<Op>,
+    /// Document page (0-based) this step was taught from. Set by the app, never by the model.
+    #[serde(default)]
+    pub page: Option<usize>,
 }
 
 fn d_size() -> f32 {
@@ -135,6 +138,74 @@ pub struct NlRange {
     pub open_from: bool,
     pub open_to: bool,
     pub color: Option<String>,
+}
+
+/// A beam support: "pin", "roller" or "fixed".
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Support {
+    #[serde(rename = "type", alias = "kind")]
+    pub kind: String,
+    pub at: f64,
+    #[serde(deserialize_with = "de_opt_str")]
+    pub label: Option<String>,
+}
+
+/// A load on a beam: "point" and "moment" use `at`; "udl" and "uvl" use `from`/`to`.
+/// Forces are positive downwards, moments positive counter-clockwise.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Load {
+    #[serde(rename = "type", alias = "kind")]
+    pub kind: String,
+    pub at: Option<f64>,
+    pub from: Option<f64>,
+    pub to: Option<f64>,
+    pub value: f64,
+    /// End intensity of a "uvl".
+    pub value2: Option<f64>,
+}
+
+/// An arrow of a free-body or phasor diagram.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Vector {
+    #[serde(deserialize_with = "de_opt_str")]
+    pub label: Option<String>,
+    pub mag: Option<f64>,
+    /// Degrees, counter-clockwise from +x.
+    pub angle: f32,
+    pub color: Option<String>,
+    pub dashed: bool,
+}
+
+/// One row of a timing diagram. `wave`: 0, 1, z, x, and "." to hold the previous state.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Signal {
+    #[serde(deserialize_with = "de_str")]
+    pub name: String,
+    #[serde(deserialize_with = "de_str")]
+    pub wave: String,
+}
+
+fn d_m() -> String {
+    "m".into()
+}
+fn d_kn() -> String {
+    "kN".into()
+}
+fn d_newton() -> String {
+    "N".into()
+}
+fn d_mpa() -> String {
+    "MPa".into()
+}
+fn d_hatch_angle() -> f32 {
+    45.0
+}
+fn d_spacing() -> f32 {
+    12.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,6 +425,11 @@ pub enum Op {
         ylabel: Option<String>,
         #[serde(default, deserialize_with = "de_opt_str")]
         title: Option<String>,
+        /// Logarithmic axes (the limits must then be positive).
+        #[serde(default)]
+        xlog: bool,
+        #[serde(default)]
+        ylog: bool,
     },
     /// y = f(x) curve, evaluated by the app.
     Plot {
@@ -758,6 +834,9 @@ pub enum Op {
         dashed: bool,
         #[serde(default = "d_true")]
         arrow: bool,
+        /// "straight" (default), "elbow", "above" or "below" (feedback loops).
+        #[serde(default)]
+        route: Option<String>,
     },
     /// Measurement line with end ticks and a label ("5 cm").
     Dimension {
@@ -774,6 +853,104 @@ pub enum Op {
         color: Option<String>,
         #[serde(default = "d_label_size")]
         size: f32,
+    },
+    /// Loaded beam. The app finds the reactions and draws shear force / bending moment diagrams.
+    Beam {
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        #[serde(default)]
+        w: Option<f32>,
+        length: f64,
+        #[serde(default = "d_m")]
+        unit: String,
+        #[serde(default = "d_kn")]
+        force_unit: String,
+        #[serde(default)]
+        supports: Vec<Support>,
+        #[serde(default)]
+        loads: Vec<Load>,
+        /// Any of "reactions", "sfd", "bmd".
+        #[serde(default)]
+        show: Vec<String>,
+    },
+    /// Free-body, vector or phasor diagram about one point; (x, y) is its centre.
+    Forces {
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        vectors: Vec<Vector>,
+        /// "point" (default), "block" or "none".
+        #[serde(default)]
+        body: Option<String>,
+        /// Slope under the body, in degrees.
+        #[serde(default)]
+        incline: Option<f32>,
+        #[serde(default)]
+        axes: bool,
+        #[serde(default)]
+        resultant: bool,
+        #[serde(default = "d_newton")]
+        unit: String,
+    },
+    /// Mohr's circle for plane stress.
+    Mohr {
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        sx: f64,
+        sy: f64,
+        #[serde(default)]
+        txy: f64,
+        #[serde(default = "d_mpa")]
+        unit: String,
+    },
+    /// Magnitude and phase plots of the transfer function num(s)/den(s), highest power first.
+    Bode {
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        #[serde(default)]
+        w: Option<f32>,
+        num: Vec<f64>,
+        den: Vec<f64>,
+        #[serde(default)]
+        wmin: Option<f64>,
+        #[serde(default)]
+        wmax: Option<f64>,
+        /// Mark gain and phase margins.
+        #[serde(default)]
+        margins: bool,
+    },
+    /// Digital timing diagram.
+    Timing {
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        #[serde(default)]
+        w: Option<f32>,
+        signals: Vec<Signal>,
+    },
+    /// Section lining inside a polygon (holes are left blank).
+    Hatch {
+        #[serde(default)]
+        graph: Option<String>,
+        points: Vec<[f64; 2]>,
+        #[serde(default)]
+        holes: Vec<Vec<[f64; 2]>>,
+        #[serde(default = "d_hatch_angle")]
+        angle: f32,
+        #[serde(default = "d_spacing")]
+        spacing: f32,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default = "d_true")]
+        outline: bool,
     },
 }
 
@@ -812,6 +989,12 @@ impl Op {
                 | Op::Node { .. }
                 | Op::Connect { .. }
                 | Op::Dimension { .. }
+                | Op::Beam { .. }
+                | Op::Forces { .. }
+                | Op::Mohr { .. }
+                | Op::Bode { .. }
+                | Op::Timing { .. }
+                | Op::Hatch { .. }
         )
     }
 
@@ -847,6 +1030,12 @@ impl Op {
                 "node" => "node",
                 "connect" => "connect",
                 "dimension" => "dimension",
+                "beam" => "beam",
+                "forces" => "forces",
+                "mohr" => "mohr",
+                "bode" => "bode",
+                "timing" => "timing",
+                "hatch" => "hatch",
                 _ => "group",
             },
             Op::Group { .. } => "group",
@@ -883,6 +1072,12 @@ impl Op {
             Op::Node { .. } => "node",
             Op::Connect { .. } => "connect",
             Op::Dimension { .. } => "dimension",
+            Op::Beam { .. } => "beam",
+            Op::Forces { .. } => "forces",
+            Op::Mohr { .. } => "mohr",
+            Op::Bode { .. } => "bode",
+            Op::Timing { .. } => "timing",
+            Op::Hatch { .. } => "hatch",
         }
     }
 
@@ -1069,6 +1264,7 @@ pub fn parse_steps(steps_v: &[Value]) -> (Vec<Step>, usize, Vec<String>) {
         let narration = sv.get("narration").and_then(Value::as_str).unwrap_or("").to_string();
         let clear = sv.get("clear").and_then(Value::as_bool).unwrap_or(false);
         let place = sv.get("place").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+        let page = sv.get("page").and_then(Value::as_u64).map(|p| p as usize);
         let mut ops = Vec::new();
         if let Some(arr) = sv.get("ops").and_then(Value::as_array) {
             for (oi, ov) in arr.iter().enumerate() {
@@ -1102,7 +1298,7 @@ pub fn parse_steps(steps_v: &[Value]) -> (Vec<Step>, usize, Vec<String>) {
         if narration.is_empty() && ops.is_empty() {
             continue;
         }
-        steps.push(Step { narration, clear, place, ops });
+        steps.push(Step { narration, clear, place, ops, page });
     }
     (steps, skipped, warnings)
 }

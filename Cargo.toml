@@ -24,6 +24,9 @@ dirs = "6"
 anyhow = "1"
 rodio = { version = "0.23", optional = true, default-features = false, features = ["playback", "mp3", "wav"] }
 usvg = { version = "0.45", default-features = false }
+sha2 = "0.10"
+resvg = "0.45"
+flate2 = "1"
 
 [profile.release]
 opt-level = 3

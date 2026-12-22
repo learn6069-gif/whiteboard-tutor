@@ -2,6 +2,7 @@ use crate::audio::Audio;
 use crate::board::Board;
 use crate::config::Config;
 use crate::document::{CropRect, Document, Rendered};
+use crate::history::{self, DocHistory, Fingerprint, Mark};
 use crate::lesson::{self, Lesson};
 use crate::tutor::{self, ChatRequest, Event, LessonRequest, Notifier, PageRef};
 use crate::tools::ToolStatus;
@@ -107,6 +108,17 @@ pub struct App {
     // feedback
     error: Option<String>,
     toast: Option<(String, Instant)>,
+
+    // per-document history (opt-in: nothing is written until "Save history")
+    fp: Option<Fingerprint>,
+    hist: DocHistory,
+    hist_candidates: Vec<(history::Match, history::Entry)>,
+    hist_list: Vec<history::Entry>,
+    show_history: bool,
+    hist_delete: Option<std::path::PathBuf>,
+    active: Instant,
+    last_tick: Instant,
+    time_acc: f32,
 }
 
 impl App {
@@ -170,6 +182,15 @@ impl App {
             rereading: false,
             error: None,
             toast: None,
+            fp: None,
+            hist: DocHistory::default(),
+            hist_candidates: vec![],
+            hist_list: vec![],
+            show_history: false,
+            hist_delete: None,
+            active: Instant::now(),
+            last_tick: Instant::now(),
+            time_acc: 0.0,
         };
         // Command-line arguments: *.json = saved lesson, anything else = document(s).
         let (lessons, docs): (Vec<_>, Vec<_>) = startup
@@ -290,8 +311,22 @@ impl App {
                             self.text_view = None;
                             self.rereading = false;
                             self.say(msg);
+                            self.hist = DocHistory::default();
+                            self.fp = None;
+                            self.hist_candidates.clear();
+                            self.board.marks.clear();
+                            self.start_fingerprint();
                         }
                         Err(e) => self.error = Some(e),
+                    }
+                }
+                Event::Fingerprint { doc, result } => {
+                    if doc != self.doc_id {
+                        continue;
+                    }
+                    match result {
+                        Ok(fp) => self.fingerprint_ready(fp),
+                        Err(e) => self.say(format!("Saved history is unavailable for this document: {e}")),
                     }
                 }
                 Event::PageRendered { doc, page, result } => {
@@ -332,6 +367,8 @@ impl App {
                                 self.start_lesson(p.lesson);
                             }
                             self.autosave();
+                            let pg = self.lesson.as_ref().and_then(|l| l.steps.last()).and_then(|s| s.page).unwrap_or(self.page);
+                            self.hist.pages.entry(pg).or_default().lessons += 1;
                         }
                         Err(e) => {
                             self.lesson_failed = true;
@@ -633,7 +670,8 @@ impl App {
         if continuing {
             self.playing = false;
         }
-        let r = LessonRequest { req: id, page, focus, doc_name, existing, new_area, chat, cancel: self.lesson_cancel.clone() };
+        let progress = self.progress_summary();
+        let r = LessonRequest { req: id, page, focus, doc_name, existing, new_area, chat, progress, cancel: self.lesson_cancel.clone() };
         tutor::spawn_lesson(&self.notifier, self.cfg.clone(), r);
     }
 
@@ -690,6 +728,7 @@ impl App {
         let doc_name = doc.name.clone();
         self.chat.push(ChatMsg { user: true, text: q.clone(), page: cur, failed: false });
         self.chat.push(ChatMsg { user: false, text: String::new(), page: cur, failed: false });
+        self.hist.pages.entry(cur).or_default().questions += 1;
         let id = self.id();
         self.chat_req = Some(id);
         self.chat_cancel = Arc::default();
@@ -697,6 +736,7 @@ impl App {
             let steps: String = l.steps.iter().enumerate().map(|(i, s)| format!("{}. {}\n", i + 1, s.narration.chars().take(100).collect::<String>())).collect();
             format!("\n\n--- ALREADY TAUGHT ON THE WHITEBOARD ({}) ---\n{steps}", l.title)
         });
+        let covered = format!("{covered}{}", self.progress_summary());
         let r = ChatRequest { req: id, covered, doc_name, doc_context, history, question: q, page, cancel: self.chat_cancel.clone() };
         tutor::spawn_chat(&self.notifier, self.cfg.clone(), r);
         true
@@ -788,6 +828,38 @@ impl App {
                         self.export_svg();
                         ui.close();
                     }
+                    ui.separator();
+                    if ui.add_enabled(self.lesson.is_some(), egui::Button::new("Export bundle: lessons + notes…")).on_hover_text("Loads into any document").clicked() {
+                        self.export_bundle(false);
+                        ui.close();
+                    }
+                    if ui.add_enabled(self.lesson.is_some() && self.fp.is_some(), egui::Button::new("Export bundle with this document's progress…")).on_hover_text("Adds weak areas, time spent and last page. Imports only into the matching document").clicked() {
+                        self.export_bundle(true);
+                        ui.close();
+                    }
+                    if ui.add_enabled(self.lesson.is_some(), egui::Button::new("Export handout (PDF)…")).on_hover_text("One A4 sheet per board with its page number, your notes and the narration as captions").clicked() {
+                        self.export_handout(true);
+                        ui.close();
+                    }
+                    if ui.add_enabled(self.lesson.is_some(), egui::Button::new("Export handout (PNG pages)…")).clicked() {
+                        self.export_handout(false);
+                        ui.close();
+                    }
+                    if ui.button("Import bundle…").clicked() {
+                        self.import_bundle();
+                        ui.close();
+                    }
+                });
+                ui.menu_button("History", |ui| {
+                    if ui.add_enabled(self.fp.is_some(), egui::Button::new("💾 Save history for this document")).on_hover_text("Saves lessons, notes, weak-area marks, time spent and the current page").clicked() {
+                        self.save_history();
+                        ui.close();
+                    }
+                    if ui.button("📚 History & weak areas…").clicked() {
+                        self.hist_list = history::list();
+                        self.show_history = true;
+                        ui.close();
+                    }
                 });
                 ui.menu_button("Insert shape", |ui| {
                     for &(group, kinds) in crate::extras::SHAPES {
@@ -835,6 +907,7 @@ impl App {
                     }
                 });
             });
+            self.candidate_banner(ui);
             if let Some(e) = self.error.clone() {
                 egui::Frame::new()
                     .fill(Color32::from_rgb(120, 30, 30))
@@ -1214,6 +1287,8 @@ impl App {
     fn center(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
             self.board.toolbar(ui);
+            self.mark_bar(ui);
+            self.board.cur_page = self.page;
             ui.add_space(2.0);
 
             // Reserve space below the board for controls and caption.
@@ -1553,6 +1628,475 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------------------ per-document history
+
+    fn start_fingerprint(&mut self) {
+        let Some(d) = &self.doc else { return };
+        tutor::spawn_fingerprint(&self.notifier, self.cfg.clone(), self.doc_id, d.paths.clone(), d.page_count());
+    }
+
+    /// The document is hashed and measured: look for saved history of the same document.
+    fn fingerprint_ready(&mut self, fp: Fingerprint) {
+        let found = history::find(&fp);
+        let how = found.auto.as_ref().map(|e| match history::compare(&fp, &e.history.fingerprint) {
+            history::Match::Exact => "identical file",
+            _ => "same creation and modification dates",
+        });
+        self.hist = DocHistory { fingerprint: fp.clone(), ..Default::default() };
+        self.fp = Some(fp);
+        self.hist_candidates = found.candidates;
+        self.hist_list = history::list();
+        if let (Some(e), Some(how)) = (found.auto, how) {
+            self.apply_history(e.history);
+            self.say(format!("Loaded saved history ({how}) — continuing on page {}", self.page + 1));
+        }
+    }
+
+    fn restore_lesson(&mut self, v: serde_json::Value) {
+        match serde_json::from_value::<Lesson>(v) {
+            Ok(mut l) if !l.steps.is_empty() => {
+                let _ = l.rebuild();
+                if let Some(a) = &self.audio {
+                    a.stop();
+                }
+                self.lesson_id = self.id();
+                self.audio_bytes.clear();
+                self.audio_pending.clear();
+                self.audio_failed.clear();
+                self.audio_started = None;
+                let last = l.step_count().saturating_sub(1);
+                self.step = last;
+                self.step_t = l.duration(last) + 1.0;
+                self.hold = 0.0;
+                self.lesson = Some(l);
+                self.playing = false;
+                self.finished = true;
+            }
+            Ok(_) => {}
+            Err(e) => self.error = Some(format!("Could not restore the saved lesson: {e}")),
+        }
+    }
+
+    fn restore_notes(&mut self, notes: &[String]) {
+        self.board.clear_notes();
+        if let Some(n) = notes.first() {
+            if let Err(e) = self.board.load_notes_json(n) {
+                self.error = Some(format!("Could not restore notes: {e}"));
+            }
+        }
+    }
+
+    /// Make a saved history the current one (it is saved again under this document's identity).
+    fn apply_history(&mut self, mut h: DocHistory) {
+        if let Some(fp) = &self.fp {
+            h.fingerprint = fp.clone();
+        }
+        self.board.marks = h.areas.clone();
+        if let Some(v) = h.lessons.first().cloned() {
+            self.restore_lesson(v);
+        }
+        self.restore_notes(&h.notes);
+        let last = h.last_page;
+        self.hist = h;
+        self.hist_candidates.clear();
+        self.goto_page(last);
+    }
+
+    fn collect_history(&self) -> DocHistory {
+        let mut h = self.hist.clone();
+        h.fingerprint = self.fp.clone().unwrap_or_default();
+        h.last_page = self.page;
+        h.areas = self.board.marks.clone();
+        h.lessons = self.lesson.iter().filter_map(|l| serde_json::to_value(l).ok()).collect();
+        h.notes = if self.board.has_notes() { vec![self.board.notes_json()] } else { vec![] };
+        h
+    }
+
+    fn save_history(&mut self) {
+        if self.fp.is_none() {
+            self.say("The document is still being read — try again in a moment");
+            return;
+        }
+        let mut h = self.collect_history();
+        match history::save(&mut h) {
+            Ok(_) => {
+                self.hist.saved_at = h.saved_at;
+                self.hist_list = history::list();
+                self.say(format!("History saved — you can continue from page {} next time", self.page + 1));
+            }
+            Err(e) => self.error = Some(format!("Could not save history: {e}")),
+        }
+    }
+
+    /// Overwrite a saved history with the current state (only offered when it is this document's).
+    fn update_history(&mut self, old: std::path::PathBuf) {
+        let mut h = self.collect_history();
+        match history::save(&mut h) {
+            Ok(new) => {
+                if new != old {
+                    let _ = history::delete(&old);
+                }
+                self.hist.saved_at = h.saved_at;
+                self.hist_list = history::list();
+                self.say("History updated");
+            }
+            Err(e) => self.error = Some(format!("Could not update history: {e}")),
+        }
+    }
+
+    /// Printable handout: PDF, or one PNG per sheet. Your notes and marks are layered on the boards.
+    fn export_handout(&mut self, pdf: bool) {
+        let Some(l) = &self.lesson else { return };
+        let doc = self.doc.as_ref().map_or(String::new(), |d| d.name.clone());
+        let title = l.title.replace(|c: char| !c.is_alphanumeric() && c != ' ', "").trim().to_string();
+        let svgs = crate::extras::handout_pages(l, &self.board, &doc);
+        if svgs.is_empty() {
+            self.error = Some("Nothing to export yet: the lesson has no finished board.".into());
+            return;
+        }
+        let base = if title.is_empty() { "handout".to_string() } else { format!("{title} handout") };
+        let dialog = rfd::FileDialog::new();
+        let picked = if pdf {
+            dialog.set_file_name(format!("{base}.pdf")).add_filter("PDF", &["pdf"]).save_file()
+        } else {
+            dialog.set_file_name(format!("{base}.png")).add_filter("PNG picture", &["png"]).save_file()
+        };
+        let Some(path) = picked else { return };
+        let result: Result<String, String> = (|| {
+            let pages = crate::handout::render(&svgs)?;
+            if pdf {
+                std::fs::write(&path, crate::handout::pdf(&pages)?).map_err(|e| e.to_string())?;
+                return Ok(format!("Saved {} ({} sheet(s))", path.display(), pages.len()));
+            }
+            let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "handout".into());
+            for (i, p) in pages.iter().enumerate() {
+                let file = if pages.len() == 1 { path.clone() } else { path.with_file_name(format!("{stem}-{}.png", i + 1)) };
+                std::fs::write(&file, crate::handout::png(p)?).map_err(|e| e.to_string())?;
+            }
+            Ok(format!("Saved {} PNG sheet(s) next to {}", pages.len(), path.display()))
+        })();
+        match result {
+            Ok(m) => self.say(m),
+            Err(e) => self.error = Some(format!("Handout export failed: {e}")),
+        }
+    }
+
+    fn export_bundle(&mut self, per_document: bool) {
+        let h = self.collect_history();
+        let json = history::export_bundle(&h, per_document);
+        let title = self.lesson.as_ref().map_or("lesson".to_string(), |l| l.title.replace(|c: char| !c.is_alphanumeric() && c != ' ', "").trim().to_string());
+        if let Some(p) = rfd::FileDialog::new().set_file_name(format!("{title}.bundle.json")).add_filter("Lesson bundle", &["json"]).save_file() {
+            match std::fs::write(&p, json) {
+                Ok(()) => self.say(format!("Saved {}", p.display())),
+                Err(e) => self.error = Some(format!("Save failed: {e}")),
+            }
+        }
+    }
+
+    fn import_bundle(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("Lesson bundle", &["json"]).pick_file() else { return };
+        match std::fs::read_to_string(&p) {
+            Ok(s) => self.import_bundle_text(&s),
+            Err(e) => self.error = Some(format!("Could not read the bundle: {e}")),
+        }
+    }
+
+    fn import_bundle_text(&mut self, json: &str) {
+        match history::import_bundle(json, self.fp.as_ref()) {
+            Ok(im) => {
+                if let Some(h) = im.progress {
+                    self.apply_history(h);
+                    self.say(format!("Imported lessons, notes and progress — continuing on page {}", self.page + 1));
+                } else {
+                    if let Some(v) = im.lessons.first().cloned() {
+                        self.restore_lesson(v);
+                    }
+                    self.restore_notes(&im.notes);
+                    self.say("Imported lessons and notes");
+                }
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Study time per page: counted only while the student is active.
+    fn track_time(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f32().min(10.0);
+        self.last_tick = now;
+        if ctx.input(|i| !i.events.is_empty() || i.smooth_scroll_delta != Vec2::ZERO) {
+            self.active = now;
+        }
+        if self.doc.is_none() || self.fp.is_none() || self.active.elapsed().as_secs() > 90 {
+            return;
+        }
+        self.time_acc += dt;
+        if self.time_acc >= 1.0 {
+            let s = self.time_acc as u64;
+            self.time_acc -= s as f32;
+            self.hist.pages.entry(self.page).or_default().seconds += s;
+        }
+    }
+
+    /// Short text for the tutor: weak areas and where time went. Empty when there is nothing.
+    fn progress_summary(&self) -> String {
+        let mut lines: Vec<String> = vec![];
+        let mut marks: Vec<&history::Area> = self.board.marks.iter().filter(|a| a.mark != Mark::Green).collect();
+        marks.sort_by_key(|a| a.page);
+        for a in marks.into_iter().take(12) {
+            let note = a.note.trim();
+            lines.push(format!(
+                "- page {}, {} ({}){}",
+                a.page + 1,
+                if a.rect.is_some() { "a marked region" } else { "the whole page" },
+                a.mark.name(),
+                if note.is_empty() { String::new() } else { format!(": {}", note.chars().take(80).collect::<String>()) }
+            ));
+        }
+        let mut slow: Vec<(&usize, &history::PageStats)> = self.hist.pages.iter().filter(|(_, s)| s.seconds >= 300).collect();
+        slow.sort_by_key(|(_, s)| std::cmp::Reverse(s.seconds));
+        for (p, s) in slow.into_iter().take(3) {
+            lines.push(format!("- page {}: about {} min spent", p + 1, s.seconds / 60));
+        }
+        if lines.is_empty() {
+            return String::new();
+        }
+        format!("\n\n--- STUDENT PROGRESS (saved history of this document; use it to revisit weak points, do not recite it) ---\n{}\n--- END PROGRESS ---", lines.join("\n"))
+    }
+
+    fn mark_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Mark weak areas:").small());
+            for m in [Mark::Red, Mark::Amber, Mark::Green] {
+                let [r, g, b] = m.rgb();
+                let on = self.board.mark_color == Some(m);
+                let btn = egui::Button::new(RichText::new(format!("■ {}", m.name())).color(Color32::from_rgb(r, g, b))).selected(on);
+                if ui.add(btn).on_hover_text("Drag on the board to mark an area with this colour").clicked() {
+                    self.board.mark_color = if on { None } else { Some(m) };
+                }
+            }
+            if self.board.mark_color.is_some() {
+                ui.label(RichText::new("Drag to mark · click a mark to recolour it · click it again with the same colour to remove").small().weak());
+            }
+        });
+    }
+
+    fn candidate_banner(&mut self, ui: &mut egui::Ui) {
+        if self.hist_candidates.is_empty() {
+            return;
+        }
+        let mut load = None;
+        let mut dismiss = false;
+        egui::Frame::new().fill(Color32::from_rgb(40, 60, 90)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Saved history that may belong to this document:").color(Color32::WHITE));
+                for (i, (m, e)) in self.hist_candidates.iter().enumerate() {
+                    let why = match m {
+                        history::Match::Exact => "identical file",
+                        history::Match::Metadata => "same dates and details",
+                        _ => "same name, size and page count only",
+                    };
+                    ui.label(RichText::new(format!("{} ({why}, saved {})", e.history.fingerprint.file_name, fmt_time(e.history.saved_at))).color(Color32::WHITE));
+                    if ui.small_button("Load").clicked() {
+                        load = Some(i);
+                    }
+                }
+                if ui.small_button("Dismiss").clicked() {
+                    dismiss = true;
+                }
+            });
+        });
+        if let Some(i) = load {
+            let h = self.hist_candidates[i].1.history.clone();
+            self.apply_history(h);
+            self.say("Loaded the chosen history");
+        } else if dismiss {
+            self.hist_candidates.clear();
+        }
+    }
+
+    fn history_window(&mut self, ctx: &egui::Context) {
+        if !self.show_history {
+            return;
+        }
+        let mut open = true;
+        let mut save = false;
+        let mut refresh = false;
+        let mut page_mark: Option<Option<Mark>> = None;
+        let mut load: Option<usize> = None;
+        let mut update: Option<usize> = None;
+        let mut ask_delete: Option<std::path::PathBuf> = None;
+        let mut confirm_delete: Option<std::path::PathBuf> = None;
+        let mut cancel_delete = false;
+        let mut drop_mark: Option<usize> = None;
+        let cur_page = self.page;
+        egui::Window::new("📚 History & weak areas").id(egui::Id::new("history_win")).open(&mut open).default_width(600.0).show(ctx, |ui| {
+            egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+                ui.label(RichText::new("Nothing is saved unless you click Save. Histories live in their own folder, apart from your API settings.").small().weak());
+                ui.separator();
+                ui.heading("This document");
+                match (&self.doc, &self.fp) {
+                    (Some(d), Some(_)) => {
+                        ui.label(format!("{} — page {} of {}", d.name, cur_page + 1, d.page_count()));
+                        if ui.button("💾 Save history").clicked() {
+                            save = true;
+                        }
+                    }
+                    (Some(_), None) => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Reading the file to recognise it…");
+                        });
+                    }
+                    _ => {
+                        ui.label("Open a document to track its progress.");
+                    }
+                }
+                if self.fp.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Mark all of page {}:", cur_page + 1));
+                        for m in [Mark::Red, Mark::Amber, Mark::Green] {
+                            let [r, g, b] = m.rgb();
+                            if ui.button(RichText::new(format!("■ {}", m.name())).color(Color32::from_rgb(r, g, b))).clicked() {
+                                page_mark = Some(Some(m));
+                            }
+                        }
+                        if ui.button("Clear").clicked() {
+                            page_mark = Some(None);
+                        }
+                    });
+                    if !self.hist.pages.is_empty() {
+                        ui.add_space(4.0);
+                        egui::Grid::new("page_stats").striped(true).show(ui, |ui| {
+                            for h in ["Page", "Time", "Lessons", "Questions"] {
+                                ui.label(RichText::new(h).strong());
+                            }
+                            ui.end_row();
+                            for (p, s) in &self.hist.pages {
+                                ui.label(format!("{}", p + 1));
+                                ui.label(format!("{} min {} s", s.seconds / 60, s.seconds % 60));
+                                ui.label(s.lessons.to_string());
+                                ui.label(s.questions.to_string());
+                                ui.end_row();
+                            }
+                        });
+                    }
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Marks").strong());
+                    if self.board.marks.is_empty() {
+                        ui.label(RichText::new("None yet. Use “Mark weak areas” above the board.").weak());
+                    }
+                    for (i, a) in self.board.marks.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            let [r, g, b] = a.mark.rgb();
+                            ui.label(RichText::new("■").color(Color32::from_rgb(r, g, b)));
+                            ui.label(format!("p. {} {}", a.page + 1, if a.rect.is_some() { "region" } else { "whole page" }));
+                            ui.add(egui::TextEdit::singleline(&mut a.note).hint_text("note").desired_width(180.0));
+                            for m in [Mark::Red, Mark::Amber, Mark::Green] {
+                                let [r, g, b] = m.rgb();
+                                if ui.small_button(RichText::new("■").color(Color32::from_rgb(r, g, b))).on_hover_text(m.name()).clicked() {
+                                    a.mark = m;
+                                }
+                            }
+                            if ui.small_button("✖").on_hover_text("Remove mark").clicked() {
+                                drop_mark = Some(i);
+                            }
+                        });
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.heading("Saved histories");
+                    if ui.small_button("↻ Refresh").clicked() {
+                        refresh = true;
+                    }
+                });
+                if self.hist_list.is_empty() {
+                    ui.label(RichText::new("No saved histories yet.").weak());
+                }
+                for (i, e) in self.hist_list.iter().enumerate() {
+                    let h = &e.history;
+                    let tier = self.fp.as_ref().map_or(history::Match::None, |fp| history::compare(fp, &h.fingerprint));
+                    let secs: u64 = h.pages.values().map(|s| s.seconds).sum();
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(if h.fingerprint.title.is_empty() { &h.fingerprint.file_name } else { &h.fingerprint.title }).strong());
+                        ui.label(RichText::new(format!(
+                            "{} · {} pages · last page {} · {} min · {} marks · saved {}",
+                            h.fingerprint.file_name, h.fingerprint.pages, h.last_page + 1, secs / 60, h.areas.len(), fmt_time(h.saved_at)
+                        )).small().weak());
+                        ui.horizontal(|ui| {
+                            let label = match tier {
+                                history::Match::Exact => "this document (identical file)",
+                                history::Match::Metadata => "this document (same dates and details)",
+                                history::Match::Weak => "possibly this document (same name, size, pages)",
+                                history::Match::None => "another document",
+                            };
+                            ui.label(RichText::new(label).small());
+                            if ui.add_enabled(tier != history::Match::None, egui::Button::new("Load")).clicked() {
+                                load = Some(i);
+                            }
+                            if ui.add_enabled(tier.is_automatic(), egui::Button::new("Update")).on_hover_text("Overwrite with the current lessons, notes and progress").clicked() {
+                                update = Some(i);
+                            }
+                            if self.hist_delete.as_ref() == Some(&e.path) {
+                                if ui.button(RichText::new("Really delete").color(Color32::LIGHT_RED)).clicked() {
+                                    confirm_delete = Some(e.path.clone());
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    cancel_delete = true;
+                                }
+                            } else if ui.button("🗑 Delete").clicked() {
+                                ask_delete = Some(e.path.clone());
+                            }
+                        });
+                    });
+                }
+            });
+        });
+        if let Some(i) = drop_mark {
+            self.board.marks.remove(i);
+        }
+        if let Some(m) = page_mark {
+            self.board.marks.retain(|a| !(a.rect.is_none() && a.page == cur_page));
+            if let Some(mark) = m {
+                self.board.marks.push(history::Area { page: cur_page, mark, rect: None, note: String::new() });
+            }
+        }
+        if save {
+            self.save_history();
+        }
+        if refresh {
+            self.hist_list = history::list();
+        }
+        if let Some(i) = load {
+            let h = self.hist_list[i].history.clone();
+            self.apply_history(h);
+            self.say(format!("Loaded history — continuing on page {}", self.page + 1));
+        }
+        if let Some(i) = update {
+            let p = self.hist_list[i].path.clone();
+            self.update_history(p);
+        }
+        if let Some(p) = ask_delete {
+            self.hist_delete = Some(p);
+        }
+        if cancel_delete {
+            self.hist_delete = None;
+        }
+        if let Some(p) = confirm_delete {
+            match history::delete(&p) {
+                Ok(()) => self.say("History deleted"),
+                Err(e) => self.error = Some(format!("Could not delete: {e}")),
+            }
+            self.hist_delete = None;
+            self.hist_list = history::list();
+        }
+        if !open {
+            self.show_history = false;
+        }
+    }
+
     fn autosave_path() -> Option<std::path::PathBuf> {
         Some(dirs::config_dir()?.join("whiteboard-tutor").join("autosave.lesson.json"))
     }
@@ -1579,6 +2123,12 @@ impl App {
 
     fn load_lesson_file(&mut self, p: &std::path::Path) {
         {
+            if let Ok(s) = std::fs::read_to_string(p) {
+                if s.contains(history::BUNDLE_FORMAT) {
+                    self.import_bundle_text(&s);
+                    return;
+                }
+            }
             match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|s| lesson::parse_lesson(&s).map_err(|e| e.to_string())) {
                 Ok(parsed) => self.start_lesson(parsed.lesson),
                 Err(e) => self.error = Some(format!("Could not load lesson: {e}")),
@@ -1590,6 +2140,7 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events(ctx);
+        self.track_time(ctx);
 
         // Drag & drop.
         let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
@@ -1626,10 +2177,27 @@ impl eframe::App for App {
         self.center(ui);
         self.settings_window(&ctx);
         self.text_window(&ctx);
+        self.history_window(&ctx);
     }
 }
 
 /// Models love markdown; the chat view is plain text, so tidy the most common markup.
+/// "2026-12-22 14:05 UTC" from Unix seconds.
+fn fmt_time(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
+}
+
 pub fn clean_markdown(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for line in s.lines() {

@@ -113,7 +113,7 @@ Let the app compute curves, shapes, ticks and layout. NEVER list points of a fun
 - {"type":"frac","num":"x+1","den":"2","x":40,"y":120,"size":28,"color":"black"}   a stacked fraction (about 2.8 x size tall)
 
 ## Graphs (coordinate plane)
-- {"type":"graph","id":"g","x":220,"y":70,"w":560,"h":360,"xmin":-5,"xmax":5,"ymin":-5,"ymax":5,"xstep":1,"ystep":1,"grid":true,"axes":true,"ticks":true,"xlabel":"x","ylabel":"y","title":"..."}   defaults: centred, 560x360, window -5..5. Choose a window that shows the interesting parts (intercepts, extremes).
+- {"type":"graph","id":"g","x":220,"y":70,"w":560,"h":360,"xmin":-5,"xmax":5,"ymin":-5,"ymax":5,"xstep":1,"ystep":1,"grid":true,"axes":true,"ticks":true,"xlabel":"x","ylabel":"y","title":"...","xlog":false,"ylog":false}   xlog/ylog: logarithmic axis (limits must be above zero; use for Bode, semi-log, S-N, TTT, flow charts of decades)   defaults: centred, 560x360, window -5..5. Choose a window that shows the interesting parts (intercepts, extremes).
 - {"type":"plot","graph":"g","expr":"x^2-4","domain":[-3,3],"color":"blue","width":3,"dashed":false,"label":"f(x)"}   y = f(x), evaluated by the app. "graph" defaults to the latest graph.
 - {"type":"param","graph":"g","x":"3cos(t)","y":"3sin(t)","t":[0,6.2832],"color":"blue","label":"circle"}   parametric curve
 - {"type":"area","graph":"g","expr":"x^2","expr2":"0","from":0,"to":2,"color":"orange@40"}   shaded region between two curves (expr2 defaults to 0 = the x-axis)
@@ -139,7 +139,16 @@ Any op with a "graph" field uses graph coordinates; without it, board coordinate
 - {"type":"bar","labels":["Mon","Tue"],"values":[3,7],"colors":[],"title":"Sales","ymax":10,"show_values":true,"x":150,"y":110,"w":700,"h":380}   at most 14 bars
 - {"type":"pie","labels":["a","b","c"],"values":[50,30,20],"title":"Share","percent":true,"cx":500,"cy":340,"r":190}   at most 12 slices; values are relative
 - {"type":"node","id":"n1","x":100,"y":200,"w":160,"h":60,"text":"Start\nhere","shape":"rect","color":"blue","fill":"lightblue@40"}   labelled box (x,y = top-left; w/h optional; shape rect|ellipse|diamond). Give every node an id.
-- {"type":"connect","from":"n1","to":"n2","label":"yes","color":"black","dashed":false,"arrow":true}   arrow between two nodes that were drawn earlier; it attaches to their borders
+- {"type":"connect","from":"n1","to":"n2","label":"yes","color":"black","dashed":false,"arrow":true,"route":"straight"}   arrow between two nodes that were drawn earlier; it attaches to their borders. route: straight | elbow (right-angled) | below | above (go round, for feedback loops)
+- Block and process diagrams: node shape may also be parallelogram (input/output), terminator (start/end), sum (small summing circle, text "Σ"; show the signs with connect labels "+" or "−") or dot (branch point, text ""). Use route "elbow" or "below" to keep lines square.
+
+## Engineering figures (the app does the calculations: give the problem, never your own computed pictures)
+- {"type":"beam","x":180,"y":50,"w":640,"length":6,"unit":"m","force_unit":"kN","supports":[{"type":"pin","at":0,"label":"A"},{"type":"roller","at":6,"label":"B"}],"loads":[{"type":"point","at":2,"value":10},{"type":"udl","from":3,"to":6,"value":4},{"type":"moment","at":4,"value":8}],"show":["reactions","sfd","bmd"]}   loaded beam to scale. Support types: pin, roller, fixed. Load types: point, moment (use "at"), udl, uvl (use "from"/"to"; a uvl goes from "value" to "value2"). Forces are positive DOWNWARD, moments positive counter-clockwise. "show" adds computed reactions, shear force and bending moment diagrams (only for determinate beams: one fixed support, or two pin/roller). Draw it first with "show":[] and give it an id; a later step with the same id and a longer "show" replaces it. About 500 tall with both diagrams: give it its own area.
+- {"type":"forces","x":500,"y":300,"body":"block","incline":30,"vectors":[{"label":"W","mag":98,"angle":270},{"label":"N","mag":84.9,"angle":120},{"label":"f","mag":49,"angle":30}],"resultant":false,"axes":false,"unit":"N"}   free-body, vector or phasor diagram centred at x,y. body: point | block | none. angle: degrees counter-clockwise from +x (not measured from the slope). Arrow lengths are proportional to mag; leave mag out when unknown. resultant:true adds the computed vector sum. incline draws a slope under the body. About 450 x 420.
+- {"type":"mohr","x":190,"y":50,"sx":80,"sy":-40,"txy":25,"unit":"MPa"}   Mohr's circle for plane stress with computed principal stresses, maximum shear and angle (tension positive). Point X is plotted at (sx, -txy). About 620 x 480.
+- {"type":"bode","x":180,"y":90,"w":640,"num":[10],"den":[1,1,0],"wmin":0.01,"wmax":100,"margins":true}   magnitude and phase plots of num(s)/den(s), coefficients highest power first (multiply factors out: (s+1)(s+2) is [1,3,2]). margins marks phase and gain margin of the open loop. About 560 tall.
+- {"type":"timing","x":100,"y":60,"w":720,"signals":[{"name":"CLK","wave":"01010101"},{"name":"D","wave":"0.1...0."},{"name":"Q","wave":"x0.1...0"}]}   digital timing diagram; one character per time slot: 0, 1, z (high impedance), x (unknown), "." = same as before
+- {"type":"hatch","points":[[300,200],[600,200],[600,400],[300,400]],"holes":[[[420,270],[480,270],[480,330],[420,330]]],"angle":45,"spacing":14}   section lining inside an outline, leaving holes blank; also works with "graph":"g". It draws the outlines itself unless "outline":false.
 
 ## Free drawing (when nothing above fits)
 - {"type":"line","x1":0,"y1":0,"x2":100,"y2":50,"color":"black","width":3,"dashed":false}   {"type":"arrow", ...same fields}
@@ -153,7 +162,7 @@ Any op with a "graph" field uses graph coordinates; without it, board coordinate
 - {"type":"model3d","x":300,"y":350,"scale":180,"points":[[0,0,0],[1,0,0],[1,1,0],[0,1,0]],"edges":[[0,1],[1,2],[2,3],[3,0]],"hidden":[],"dots":[0,1,2,3],"labels":["O"]}   any 3D wireframe (y up; x,y = screen position of the origin): prisms, pyramids, axes, planes, crystal unit cells (dots = atoms). hidden edges are dashed
 - {"type":"solid","kind":"cylinder","x":500,"y":300,"r":80,"h":200,"label":"billet"}   kind: cylinder cone sphere, centred at x,y
 - {"type":"shape","kind":"beam","x":500,"y":300,"w":300,"h":100,"label":"AB"}   ready-made drawing centred at x,y. kind: parallelogram trapezium rhombus kite semicircle sector annulus star cross cube cuboid pyramid prism frustum hemisphere pin_support roller_support fixed_support beam point_load udl moment spring damper gear pulley ground fuse voltmeter ammeter motor generator transformer valve pump tank heat_exchanger convex_lens concave_lens concave_mirror incline pendulum benzene beaker flask warning_sign high_voltage_sign prohibition_sign mandatory_sign brace matrix_brackets axes3d north_arrow
-- Metallurgy: for TTT/CCT curves make the graph x axis log10(time in seconds) and say so in xlabel. Phase diagrams: graph, plot or segment for boundaries, label for regions.
+- Metallurgy: for TTT/CCT curves use a graph with xlog:true and time in seconds. Phase diagrams: graph, plot or segment for boundaries, label for regions.
 - {"type":"highlight","x":40,"y":40,"w":200,"h":36,"color":"yellow"}   translucent marker behind/over text
 
 # EDITING WHAT IS ALREADY ON THE BOARD (by id)
@@ -166,7 +175,7 @@ Use these in later steps instead of redrawing. Always draw the object first with
 - {"type":"erase","target":"eq1"}   remove one object; or {"type":"erase","area":[x,y,w,h]} removes everything fully inside the area; or {"type":"erase","all":true}
 
 # TEACHING STYLE
-Work step by step; show each line of working as you narrate it; box or mark the final answer; finish with a quick check or a one-sentence summary. Use colour sparingly and consistently (blue = given, green = result, red = attention). Use graphs for functions, triangle/polygon/circle for geometry, number_line for inequalities, table/bar/pie for data, node/connect for processes. Do not repeat the problem statement at length.
+Work step by step; show each line of working as you narrate it; box or mark the final answer; finish with a quick check or a one-sentence summary. Use colour sparingly and consistently (blue = given, green = result, red = attention). Use beam, forces, mohr, bode or timing for those engineering topics, graphs for functions, triangle/polygon/circle for geometry, number_line for inequalities, table/bar/pie for data, node/connect for processes. Do not repeat the problem statement at length.
 
 # COMMON MISTAKES TO AVOID
 - Using an op type that does not exist (only the ones above exist).
@@ -277,7 +286,7 @@ mod tests {
     #[test]
     fn every_op_and_edit_is_documented() {
         for name in [
-            "text", "frac", "line", "arrow", "rect", "ellipse", "path", "arc", "highlight", "graph", "plot", "param", "area", "point", "segment", "label", "polygon", "regular_polygon", "triangle", "circle", "angle", "number_line", "table", "venn", "component", "device", "model3d", "solid", "shape", "svg", "timeline", "bar", "pie", "node", "connect", "dimension", "erase", "move", "scale", "recolor", "set_text", "mark",
+            "text", "frac", "line", "arrow", "rect", "ellipse", "path", "arc", "highlight", "graph", "plot", "param", "area", "point", "segment", "label", "polygon", "regular_polygon", "triangle", "circle", "angle", "number_line", "table", "venn", "component", "device", "model3d", "solid", "shape", "svg", "timeline", "bar", "pie", "node", "connect", "dimension", "beam", "forces", "mohr", "bode", "timing", "hatch", "erase", "move", "scale", "recolor", "set_text", "mark",
         ] {
             assert!(LESSON_SYSTEM_PROMPT.contains(&format!("\"type\":\"{name}\"")), "the prompt does not document \"{name}\"");
         }

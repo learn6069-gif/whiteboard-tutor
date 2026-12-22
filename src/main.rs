@@ -15,6 +15,8 @@ mod scene;
 mod search;
 mod symbols;
 mod extras;
+mod history;
+mod handout;
 
 
 fn main() -> eframe::Result {

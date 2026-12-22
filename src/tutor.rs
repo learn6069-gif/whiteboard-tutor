@@ -2,6 +2,7 @@
 
 use crate::ai::{self, Msg};
 use crate::config::Config;
+use crate::history::Fingerprint;
 use crate::document::{prepare_for_ocr, CropRect, Document, PageSource, Rendered};
 use crate::tools;
 use crate::lesson::{self, Parsed};
@@ -13,6 +14,8 @@ use std::sync::Arc;
 
 pub enum Event {
     Loaded { id: u64, result: Result<Document, String> },
+    /// File hash and PDF metadata of the opened document, for matching saved history.
+    Fingerprint { doc: u64, result: Result<Fingerprint, String> },
     PageRendered { doc: u64, page: usize, result: Result<Rendered, String> },
     Lesson { req: u64, result: Result<Parsed, String> },
     LessonProgress { req: u64, delta: String },
@@ -54,6 +57,23 @@ pub fn spawn_load(n: &Notifier, cfg: Config, id: u64, paths: Vec<PathBuf>) {
     std::thread::spawn(move || {
         let result = Document::load(&paths, &cfg.tool_cfg()).map_err(err);
         n.send(Event::Loaded { id, result });
+    });
+}
+
+/// Hash the opened file(s) and read their PDF metadata. Reads the whole file, so it runs on a thread.
+pub fn spawn_fingerprint(n: &Notifier, cfg: Config, doc: u64, paths: Vec<PathBuf>, pages: usize) {
+    let n = n.clone();
+    std::thread::spawn(move || {
+        let result = Fingerprint::of_files(&paths, pages)
+            .map(|fp| {
+                let pdf = paths.first().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")));
+                match pdf {
+                    Some(p) => fp.with_pdfinfo(&tools::pdf_info_text(&cfg.tool_cfg(), p)),
+                    None => fp,
+                }
+            })
+            .map_err(|e| e.to_string());
+        n.send(Event::Fingerprint { doc, result });
     });
 }
 
@@ -152,6 +172,8 @@ pub struct LessonRequest {
     pub new_area: bool,
     /// Recent chat, so the lesson builds on it.
     pub chat: String,
+    /// Weak areas and time spent from the saved history (may be empty).
+    pub progress: String,
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -182,6 +204,7 @@ where F: FnMut(&str) {
     let t: String = extracted.chars().take(12000).collect();
     text.push_str(&format!("\n\n--- EXTRACTED PAGE TEXT (text layer/OCR; may contain recognition errors) ---\n{t}\n--- END PAGE TEXT ---\nYou have no image of the page. If a figure or symbol seems to be missing from this text, say so instead of guessing."));
     text.push_str(&crate::search::gather(cfg, &r.focus, &t));
+    text.push_str(&r.progress);
     if !r.chat.is_empty() {
         text.push_str(&format!("\n\n--- RECENT CHAT (already discussed) ---\n{}", r.chat));
     }
@@ -218,6 +241,11 @@ where F: FnMut(&str) {
         let repaired = ai::chat_stream(cfg, &msgs, true, &r.cancel, |d| on_delta(d))?;
         if let Ok(repaired) = lesson::parse_lesson(&repaired) { parsed = repaired; }
     }
+    if r.existing.is_none() {
+        // Remember which document page each board was taught from (shown as a small watermark).
+        parsed.lesson.steps.iter_mut().for_each(|s| s.page = Some(r.page.page));
+        let _ = parsed.lesson.rebuild();
+    }
     if let Some(mut existing) = r.existing.clone() {
         let skipped = parsed.skipped_ops;
         let mut warnings = parsed.warnings;
@@ -228,6 +256,7 @@ where F: FnMut(&str) {
             }
         }
         for s in &mut steps {
+            s.page = Some(r.page.page);
             if s.place == "note" {
                 s.clear = true;
                 s.place = cfg.notes_side.clone();

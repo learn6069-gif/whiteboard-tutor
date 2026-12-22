@@ -10,6 +10,9 @@ use crate::geom::{self, catmull_rom, centroid, clip_polyline, dist, fmt_num, nic
 use crate::lesson::*;
 use std::collections::HashMap;
 
+#[path = "engineering.rs"]
+mod engineering;
+
 const INK_HEX: &str = "#222";
 const GRID_HEX: &str = "#dde3ec";
 const FRAME_HEX: &str = "#aab2c0";
@@ -26,25 +29,105 @@ struct Frame {
     xmax: f64,
     ymin: f64,
     ymax: f64,
+    xlog: bool,
+    ylog: bool,
+}
+
+/// Axis value -> axis position: itself, or its logarithm. Values a log axis cannot show
+/// (zero and below) sit on its lower end.
+fn axis_pos(v: f64, min: f64, log: bool) -> f64 {
+    match log {
+        true if v > 0.0 => v.log10(),
+        true => min.log10(),
+        false => v,
+    }
 }
 
 impl Frame {
     fn sx(&self, x: f64) -> f32 {
-        self.px + ((x - self.xmin) / (self.xmax - self.xmin)) as f32 * self.w
+        let (lo, hi) = (axis_pos(self.xmin, self.xmin, self.xlog), axis_pos(self.xmax, self.xmin, self.xlog));
+        self.px + ((axis_pos(x, self.xmin, self.xlog) - lo) / (hi - lo)) as f32 * self.w
     }
     fn sy(&self, y: f64) -> f32 {
-        self.py + self.h - ((y - self.ymin) / (self.ymax - self.ymin)) as f32 * self.h
+        let (lo, hi) = (axis_pos(self.ymin, self.ymin, self.ylog), axis_pos(self.ymax, self.ymin, self.ylog));
+        self.py + self.h - ((axis_pos(y, self.ymin, self.ylog) - lo) / (hi - lo)) as f32 * self.h
     }
     fn pt(&self, x: f64, y: f64) -> P2 {
         [self.sx(x), self.sy(y)]
     }
+    /// The window in axis positions (what curves are clipped against).
     fn win(&self) -> (f64, f64, f64, f64) {
-        (self.xmin, self.xmax, self.ymin, self.ymax)
+        let x = |v| axis_pos(v, self.xmin, self.xlog);
+        let y = |v| axis_pos(v, self.ymin, self.ylog);
+        (x(self.xmin), x(self.xmax), y(self.ymin), y(self.ymax))
     }
-    /// Board pixels per graph unit (x, y).
+    /// A data point in axis positions; `None` when a log axis cannot show it.
+    fn to_axis(&self, p: (f64, f64)) -> Option<(f64, f64)> {
+        if (self.xlog && p.0 <= 0.0) || (self.ylog && p.1 <= 0.0) {
+            return None;
+        }
+        Some((axis_pos(p.0, self.xmin, self.xlog), axis_pos(p.1, self.ymin, self.ylog)))
+    }
+    fn from_axis(&self, p: (f64, f64)) -> P2 {
+        let (x0, x1, y0, y1) = self.win();
+        [self.px + ((p.0 - x0) / (x1 - x0)) as f32 * self.w, self.py + self.h - ((p.1 - y0) / (y1 - y0)) as f32 * self.h]
+    }
+    /// The i-th of n+1 sample positions from a to b: evenly spaced on the x axis as drawn.
+    fn sample_x(&self, a: f64, b: f64, i: usize, n: usize) -> f64 {
+        let f = i as f64 / n as f64;
+        if self.xlog {
+            let (a, b) = (a.max(self.xmin), b.max(self.xmin));
+            a * (b / a).powf(f)
+        } else {
+            a + (b - a) * f
+        }
+    }
+    /// Board pixels per graph unit (x, y). Linear axes only.
     fn scale(&self) -> (f32, f32) {
         (self.w / (self.xmax - self.xmin) as f32, self.h / (self.ymax - self.ymin) as f32)
     }
+}
+
+/// Limits usable on a log axis (positive and at least a little apart).
+fn log_limits(lo: f64, hi: f64) -> (f64, f64) {
+    let hi = if hi > 0.0 { hi } else { 1000.0 };
+    let lo = if lo > 0.0 && lo < hi { lo } else { hi / 1000.0 };
+    (lo, hi)
+}
+
+fn power_label(k: i32) -> String {
+    if k.abs() <= 4 {
+        return fmt_num(10f64.powi(k));
+    }
+    let sup = |c: char| match c {
+        '-' => '⁻',
+        d => ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'][d.to_digit(10).unwrap_or(0) as usize],
+    };
+    format!("10{}", k.to_string().chars().map(sup).collect::<String>())
+}
+
+/// (labelled ticks, extra grid lines) of a log axis.
+fn log_ticks(lo: f64, hi: f64) -> (Vec<(f64, String)>, Vec<f64>) {
+    let (a, b) = (lo.log10().floor() as i32, hi.log10().ceil() as i32);
+    let few = hi / lo < 30.0; // under about 1.5 decades: label 2 and 5 as well
+    let every = ((b - a) / 9).max(1);
+    let (mut major, mut minor) = (Vec::new(), Vec::new());
+    for k in a..b.min(a + 40) + 1 {
+        for m in 1..10 {
+            let v = m as f64 * 10f64.powi(k);
+            if v < lo * (1.0 - 1e-9) || v > hi * (1.0 + 1e-9) {
+                continue;
+            }
+            if m == 1 && (k - a) % every == 0 {
+                major.push((v, power_label(k)));
+            } else if few && (m == 2 || m == 5) {
+                major.push((v, fmt_num(v)));
+            } else if b - a <= 7 {
+                minor.push(v);
+            }
+        }
+    }
+    (major, minor)
 }
 
 #[derive(Clone, Debug)]
@@ -202,6 +285,9 @@ fn target_secs(kind: &str) -> Option<f32> {
     match kind {
         "graph" | "number_line" => Some(1.4),
         "table" | "bar" | "pie" | "polygon" | "regular_polygon" | "triangle" => Some(1.6),
+        "beam" | "bode" => Some(4.0),
+        "forces" | "mohr" | "timing" => Some(2.5),
+        "hatch" => Some(1.2),
         "circle" | "angle" | "node" | "connect" | "dimension" | "point" | "segment" | "label" => Some(1.0),
         _ => None,
     }
@@ -329,6 +415,12 @@ impl Ctx {
             Op::Node { .. } => self.node(id, op),
             Op::Connect { .. } => self.connect(op),
             Op::Dimension { .. } => self.dimension(op),
+            Op::Beam { .. } => self.beam(op),
+            Op::Forces { .. } => self.forces(op),
+            Op::Mohr { .. } => self.mohr(op),
+            Op::Bode { .. } => self.bode(op),
+            Op::Timing { .. } => self.timing(op),
+            Op::Hatch { .. } => self.hatch(op),
             other => vec![other.clone()],
         }
     }
@@ -336,7 +428,7 @@ impl Ctx {
     // ------------------------------------------------------------------ graph
 
     fn graph(&mut self, id: Option<&str>, op: &Op) -> Vec<Op> {
-        let Op::Graph { x, y, w, h, xmin, xmax, ymin, ymax, xstep, ystep, grid, axes, ticks, xlabel, ylabel, title } = op else { return vec![] };
+        let Op::Graph { x, y, w, h, xmin, xmax, ymin, ymax, xstep, ystep, grid, axes, ticks, xlabel, ylabel, title, xlog, ylog } = op else { return vec![] };
         let (w, h) = (w.unwrap_or(GRAPH_W).clamp(80.0, BOARD_W), h.unwrap_or(GRAPH_H).clamp(60.0, BOARD_H));
         let (px, py) = (x.unwrap_or((BOARD_W - w) / 2.0), y.unwrap_or(70.0));
         let (mut x0, mut x1, mut y0, mut y1) = (*xmin, *xmax, *ymin, *ymax);
@@ -356,7 +448,14 @@ impl Ctx {
             y0 -= 1.0;
             y1 += 1.0;
         }
-        let f = Frame { px, py, w, h, xmin: x0, xmax: x1, ymin: y0, ymax: y1 };
+        let (xlog, ylog) = (*xlog, *ylog);
+        for (log, lo, hi, axis) in [(xlog, &mut x0, &mut x1, "x"), (ylog, &mut y0, &mut y1, "y")] {
+            if log && (*lo <= 0.0 || *hi <= 0.0) {
+                self.warn(format!("a log {axis} axis needs {axis}min and {axis}max above zero; adjusted them"));
+                (*lo, *hi) = log_limits(*lo, *hi);
+            }
+        }
+        let f = Frame { px, py, w, h, xmin: x0, xmax: x1, ymin: y0, ymax: y1, xlog, ylog };
         let key = match id {
             Some(i) => i.to_string(),
             None => {
@@ -378,43 +477,52 @@ impl Ctx {
             }
             v
         };
-        let xt = tick_vals(x0, x1, xs);
-        let yt = tick_vals(y0, y1, ys);
+        let ticks_of = |lo: f64, hi: f64, step: f64, log: bool| -> (Vec<(f64, String)>, Vec<f64>) {
+            if log {
+                log_ticks(lo, hi)
+            } else {
+                (tick_vals(lo, hi, step).into_iter().map(|v| (v, fmt_num(v))).collect(), vec![])
+            }
+        };
+        let (xt, x_minor) = ticks_of(x0, x1, xs, xlog);
+        let (yt, y_minor) = ticks_of(y0, y1, ys, ylog);
         let mut out = Vec::new();
 
         if *grid {
-            for &v in &xt {
+            for v in xt.iter().map(|t| t.0).chain(x_minor) {
                 out.push(line([f.sx(v), py], [f.sx(v), py + h], GRID_HEX, 1.0));
             }
-            for &v in &yt {
+            for v in yt.iter().map(|t| t.0).chain(y_minor) {
                 out.push(line([px, f.sy(v)], [px + w, f.sy(v)], GRID_HEX, 1.0));
             }
         }
         out.push(Op::Rect { x: px, y: py, w, h, color: some(FRAME_HEX), width: 1.5, fill: None, dashed: false });
 
-        let ax = if x0 <= 0.0 && 0.0 <= x1 { f.sx(0.0) } else { px };
-        let ay = if y0 <= 0.0 && 0.0 <= y1 { f.sy(0.0) } else { py + h };
+        // With a log axis the labels stay on the frame, out of the way of the curves.
+        let framed = xlog || ylog;
+        let ax = if !framed && x0 <= 0.0 && 0.0 <= x1 { f.sx(0.0) } else { px };
+        let ay = if !framed && y0 <= 0.0 && 0.0 <= y1 { f.sy(0.0) } else { py + h };
         if *axes {
             out.push(Op::Arrow { x1: px, y1: ay, x2: px + w, y2: ay, color: some("black"), width: 2.5, dashed: false });
             out.push(Op::Arrow { x1: ax, y1: py + h, x2: ax, y2: py, color: some("black"), width: 2.5, dashed: false });
         }
         if *ticks {
-            let origin_cross = (ax - f.sx(0.0)).abs() < 0.5 && (ay - f.sy(0.0)).abs() < 0.5;
-            for &v in &xt {
+            let origin_cross = !framed && (ax - f.sx(0.0)).abs() < 0.5 && (ay - f.sy(0.0)).abs() < 0.5;
+            for (v, text) in &xt {
                 if v.abs() < 1e-9 && origin_cross {
                     continue;
                 }
-                out.push(line([f.sx(v), ay - 5.0], [f.sx(v), ay + 5.0], "black", 2.0));
-                out.push(text_c(f.sx(v), ay + 19.0, &fmt_num(v), 16.0, TICK_HEX, "center", false));
+                out.push(line([f.sx(*v), ay - 5.0], [f.sx(*v), ay + 5.0], "black", 2.0));
+                out.push(text_c(f.sx(*v), ay + 19.0, text, 16.0, TICK_HEX, "center", false));
             }
-            for &v in &yt {
+            for (v, text) in &yt {
                 if v.abs() < 1e-9 && origin_cross {
                     continue;
                 }
-                out.push(line([ax - 5.0, f.sy(v)], [ax + 5.0, f.sy(v)], "black", 2.0));
-                out.push(text_c(ax - 9.0, f.sy(v), &fmt_num(v), 16.0, TICK_HEX, "right", false));
+                out.push(line([ax - 5.0, f.sy(*v)], [ax + 5.0, f.sy(*v)], "black", 2.0));
+                out.push(text_c(ax - 9.0, f.sy(*v), text, 16.0, TICK_HEX, "right", false));
             }
-            if origin_cross && xt.iter().any(|v| v.abs() < 1e-9) {
+            if origin_cross && xt.iter().any(|t| t.0.abs() < 1e-9) {
                 out.push(text_c(ax - 9.0, ay + 17.0, "0", 16.0, TICK_HEX, "right", false));
             }
         }
@@ -434,6 +542,7 @@ impl Ctx {
     // ------------------------------------------------------------------ curves
 
     fn curve_ops(&mut self, f: &Frame, pts: Vec<Option<(f64, f64)>>, color: &str, width: f32, dashed: bool, label: &Option<String>, what: &str) -> Vec<Op> {
+        let pts: Vec<Option<(f64, f64)>> = pts.into_iter().map(|p| p.and_then(|p| f.to_axis(p))).collect();
         let lines = clip_polyline(&pts, f.win());
         if lines.is_empty() {
             self.warn(format!("{what} is not visible inside the graph window (check the expression, domain and axis ranges)"));
@@ -441,11 +550,11 @@ impl Ctx {
         }
         let mut out = Vec::new();
         for l in &lines {
-            out.push(polyline(l.iter().map(|p| f.pt(p.0, p.1)).collect(), color, width, dashed));
+            out.push(polyline(l.iter().map(|p| f.from_axis(*p)).collect(), color, width, dashed));
         }
         if let Some(text) = label {
             if let Some(last) = lines.last().and_then(|l| l.last()) {
-                let p = f.pt(last.0, last.1);
+                let p = f.from_axis(*last);
                 let near_right = p[0] > f.px + f.w - 90.0;
                 let (dx, align) = if near_right { (-6.0, "right") } else { (8.0, "left") };
                 let dy = if p[1] < f.py + 24.0 { 16.0 } else { -16.0 };
@@ -467,7 +576,7 @@ impl Ctx {
         let mut pts: Vec<Option<(f64, f64)>> = Vec::with_capacity(n + 8);
         let mut prev: Option<(f64, f64)> = None;
         for i in 0..=n {
-            let x = a + (b - a) * i as f64 / n as f64;
+            let x = f.sample_x(a, b, i, n);
             let y = e.eval(x);
             if !y.is_finite() {
                 pts.push(None);
@@ -525,7 +634,7 @@ impl Ctx {
         let mut top = Vec::new();
         let mut bot = Vec::new();
         for i in 0..=n {
-            let x = a + (b - a) * i as f64 / n as f64;
+            let x = f.sample_x(a, b, i, n);
             let (y1, y2) = (e1.eval(x), e2.eval(x));
             if y1.is_finite() && y2.is_finite() {
                 top.push(f.pt(x, clamp(y1)));
@@ -546,7 +655,12 @@ impl Ctx {
 
     fn map(&mut self, graph: &Option<String>, what: &str, x: f64, y: f64) -> P2 {
         match self.frame_opt(graph, what) {
-            Some(f) => f.pt(x, y),
+            Some(f) => {
+                if f.to_axis((x, y)).is_none() {
+                    self.warn(format!("{what} at ({}, {}) is not positive, so it cannot be placed on a log axis", fmt_num(x), fmt_num(y)));
+                }
+                f.pt(x, y)
+            }
             None => [x as f32, y as f32],
         }
     }
@@ -773,6 +887,10 @@ impl Ctx {
     fn circle(&mut self, op: &Op) -> Vec<Op> {
         let Op::Circle { graph, cx, cy, r, fill, color, width, label, show_center, radius_label, radius_angle, size } = op else { return vec![] };
         let f = self.frame_opt(graph, "circle");
+        if f.is_some_and(|f| f.xlog || f.ylog) {
+            self.warn("circle cannot be drawn on a graph with a log axis");
+            return vec![];
+        }
         let c = f.map_or([*cx as f32, *cy as f32], |f| f.pt(*cx, *cy));
         let (sx, sy) = f.map_or((1.0, 1.0), |f| f.scale());
         let (rx, ry) = ((*r as f32 * sx).abs(), (*r as f32 * sy).abs());
@@ -1281,10 +1399,16 @@ impl Ctx {
         let size = size.clamp(10.0, 48.0);
         let lines: Vec<&str> = text.split('\n').collect();
         let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as f32;
-        let (w, h) = (w.unwrap_or((longest * size * 0.58 + 36.0).max(110.0)), h.unwrap_or((lines.len() as f32 * size * 1.3 + 22.0).max(54.0)));
+        let shape_s = shape.clone().unwrap_or_else(|| "rect".into()).to_ascii_lowercase();
+        // a summing junction is a small circle, a branch point just a dot
+        let (auto_w, auto_h) = match shape_s.as_str() {
+            "sum" => (46.0, 46.0),
+            "dot" => (10.0, 10.0),
+            _ => ((longest * size * 0.58 + 36.0).max(110.0), (lines.len() as f32 * size * 1.3 + 22.0).max(54.0)),
+        };
+        let (w, h) = (w.unwrap_or(auto_w), h.unwrap_or(auto_h));
         let c = col(color, "blue");
         let fill = fill.clone().unwrap_or_else(|| "lightblue@40".into());
-        let shape_s = shape.clone().unwrap_or_else(|| "rect".into()).to_ascii_lowercase();
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         let mut out = Vec::new();
         match shape_s.as_str() {
@@ -1298,16 +1422,33 @@ impl Ctx {
                 dashed: false,
                 smooth: false,
             }),
+            "sum" => out.push(Op::Ellipse { cx, cy, rx: w / 2.0, ry: h / 2.0, color: some(&c), width: 2.5, fill: Some(fill), dashed: false }),
+            "dot" => out.push(dot([cx, cy], w / 2.0, &c, false)),
+            "parallelogram" | "io" => out.push(Op::Path {
+                points: vec![[x + 18.0, *y], [x + w, *y], [x + w - 18.0, y + h], [*x, y + h]],
+                color: some(&c),
+                width: 2.5,
+                closed: true,
+                fill: Some(fill),
+                dashed: false,
+                smooth: false,
+            }),
+            "terminator" | "pill" => {
+                let r = (h / 2.0).min(w / 2.0);
+                let mut points = arc_points([x + w - r, cy], r, 270.0, 90.0);
+                points.extend(arc_points([x + r, cy], r, 90.0, 270.0));
+                out.push(Op::Path { points, color: some(&c), width: 2.5, closed: true, fill: Some(fill), dashed: false, smooth: false });
+            }
             _ => out.push(Op::Rect { x: *x, y: *y, w, h, color: some(&c), width: 2.5, fill: Some(fill), dashed: false }),
         }
         let lh = size * 1.25;
         let top = cy - lh * lines.len() as f32 / 2.0 + lh / 2.0;
-        for (i, l) in lines.iter().enumerate() {
+        for (i, l) in lines.iter().enumerate().filter(|_| shape_s != "dot") {
             out.push(text_c(cx, top + lh * i as f32, l, size, INK_HEX, "center", false));
         }
         if let Some(id) = id {
             let shape_norm = match shape_s.as_str() {
-                "ellipse" | "oval" | "circle" => "ellipse",
+                "ellipse" | "oval" | "circle" | "sum" | "dot" => "ellipse",
                 "diamond" | "decision" => "diamond",
                 _ => "rect",
             };
@@ -1319,7 +1460,7 @@ impl Ctx {
     }
 
     fn connect(&mut self, op: &Op) -> Vec<Op> {
-        let Op::Connect { from, to, label, color, width, dashed, arrow } = op else { return vec![] };
+        let Op::Connect { from, to, label, color, width, dashed, arrow, route } = op else { return vec![] };
         let (Some(a), Some(b)) = (self.nodes.get(from).cloned(), self.nodes.get(to).cloned()) else {
             self.warn(format!("connect \"{from}\" -> \"{to}\": both ends must be nodes drawn earlier (with those ids)"));
             return vec![];
@@ -1335,14 +1476,52 @@ impl Ctx {
             };
             [c[0] + dx * t.min(1.0), c[1] + dy * t.min(1.0)]
         };
-        let (p, q) = (edge(&a, ca, cb), edge(&b, cb, ca));
+        let route = route.as_deref().unwrap_or("straight").to_ascii_lowercase();
+        let side = |from: f32, to: f32| if to >= from { 1.0 } else { -1.0 };
+        let level = match route.as_str() {
+            "below" => Some((a.y + a.h).max(b.y + b.h) + 45.0),
+            "above" => Some((a.y.min(b.y) - 45.0).max(30.0)),
+            _ => None,
+        };
+        let pts: Vec<P2> = if let Some(y) = level {
+            let below = route == "below";
+            let edge_y = |n: &NodeBox| if below { n.y + n.h } else { n.y };
+            vec![[ca[0], edge_y(&a)], [ca[0], y], [cb[0], y], [cb[0], edge_y(&b)]]
+        } else if route == "elbow" && (ca[0] - cb[0]).abs() > 1.0 && (ca[1] - cb[1]).abs() > 1.0 {
+            // sideways out of `a` then into the top or bottom of `b`, or the other way round
+            let across = vec![[ca[0] + side(ca[0], cb[0]) * a.w / 2.0, ca[1]], [cb[0], ca[1]], [cb[0], cb[1] - side(ca[1], cb[1]) * b.h / 2.0]];
+            let down = vec![[ca[0], ca[1] + side(ca[1], cb[1]) * a.h / 2.0], [ca[0], cb[1]], [cb[0] - side(ca[0], cb[0]) * b.w / 2.0, cb[1]]];
+            // the one which runs through fewer other boxes
+            let hits = |path: &[P2]| {
+                let others = self.nodes.iter().filter(|(id, _)| *id != from && *id != to);
+                others
+                    .filter(|(_, n)| {
+                        path.windows(2).any(|w| {
+                            let (p, q) = (w[0], w[1]);
+                            p[0].min(q[0]) < n.x + n.w && p[0].max(q[0]) > n.x && p[1].min(q[1]) < n.y + n.h && p[1].max(q[1]) > n.y
+                        })
+                    })
+                    .count()
+            };
+            let (first, second) = if (cb[0] - ca[0]).abs() > a.w / 2.0 { (across, down) } else { (down, across) };
+            if hits(&second) < hits(&first) { second } else { first }
+        } else {
+            vec![edge(&a, ca, cb), edge(&b, cb, ca)]
+        };
         let c = col(color, "black");
-        let mut out = vec![if *arrow {
+        let mut out = Vec::new();
+        if pts.len() > 2 {
+            out.push(polyline(pts[..pts.len() - 1].to_vec(), &c, *width, *dashed));
+        }
+        let (p, q) = (pts[pts.len() - 2], pts[pts.len() - 1]);
+        out.push(if *arrow {
             Op::Arrow { x1: p[0], y1: p[1], x2: q[0], y2: q[1], color: some(&c), width: *width, dashed: *dashed }
         } else {
             Op::Line { x1: p[0], y1: p[1], x2: q[0], y2: q[1], color: some(&c), width: *width, dashed: *dashed }
-        }];
+        });
         if let Some(l) = label.as_ref().filter(|l| !l.is_empty()) {
+            // on the longest stretch
+            let (p, q) = pts.windows(2).map(|w| (w[0], w[1])).max_by(|a, b| dist(a.0, a.1).total_cmp(&dist(b.0, b.1))).unwrap_or((p, q));
             let mid = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
             out.push(text_c(mid[0], mid[1] - 16.0, l, 20.0, &c, "center", false));
         }
@@ -1379,7 +1558,7 @@ pub fn build(lesson: &mut Lesson) -> Vec<String> {
             ctx.last = None;
         }
         let ops = step.ops.iter().enumerate().map(|(oi, op)| ctx.top(op, format!("s{}.{}", si + 1, oi + 1))).collect();
-        built.push(Step { narration: step.narration.clone(), clear: step.clear, place: step.place.clone(), ops });
+        built.push(Step { narration: step.narration.clone(), clear: step.clear, place: step.place.clone(), ops, page: step.page });
     }
     lesson.built = built;
     let _ = geom::signed_area; // keep the module's helpers linked for tests

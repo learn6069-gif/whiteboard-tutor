@@ -163,6 +163,14 @@ pub struct Board {
     layout: Option<(u64, Layout)>,
     ident: u64,
     last_step: Option<usize>,
+    /// Weak-area marks (colour-coded) the student drew on the board.
+    pub marks: Vec<crate::history::Area>,
+    /// Some = marking mode: drag to mark an area with this colour.
+    pub mark_color: Option<crate::history::Mark>,
+    /// Document page currently open; used for marks drawn outside any board.
+    pub cur_page: usize,
+    mark_from: Option<Pos2>,
+    mark_to: Option<Pos2>,
 }
 
 /// Board <-> screen transform (uniform scale, unbounded).
@@ -220,6 +228,11 @@ impl Default for Board {
             layout: None,
             ident: 0,
             last_step: None,
+            marks: vec![],
+            mark_color: None,
+            cur_page: 0,
+            mark_from: None,
+            mark_to: None,
         }
     }
 }
@@ -528,7 +541,7 @@ impl Board {
             }
             moved = true;
         }
-        let panning = (self.tool == Tool::Cursor && resp.dragged_by(egui::PointerButton::Primary))
+        let panning = (self.tool == Tool::Cursor && self.mark_color.is_none() && resp.dragged_by(egui::PointerButton::Primary))
             || resp.dragged_by(egui::PointerButton::Middle)
             || resp.dragged_by(egui::PointerButton::Secondary);
         if panning {
@@ -623,6 +636,7 @@ impl Board {
                 if let Some((_, lay)) = &self.layout {
                     let idx = step.min(l.built.len().saturating_sub(1));
                     draw_page_marks(&clip, &xf, lay, idx, rect);
+                    draw_page_numbers(&clip, &xf, l, lay, idx, &self.marks);
                     pen = draw_lesson(&clip, ui.ctx(), &xf, l, lay, idx, t);
                 }
             }
@@ -637,6 +651,8 @@ impl Board {
             }
             _ => {}
         }
+
+        draw_marks(&clip, &xf, &self.marks);
 
         // Student ink on top.
         for s in self.strokes.iter().chain(self.current.iter()) {
@@ -672,7 +688,11 @@ impl Board {
             }
         }
 
-        if self.tool != Tool::Cursor && !panning && !scrolled {
+        if let Some(mk) = self.mark_color {
+            if !panning && !scrolled {
+                self.handle_mark(&resp, &xf, rect, lesson, mk);
+            }
+        } else if self.tool != Tool::Cursor && !panning && !scrolled {
             self.handle_input(&resp, &xf, rect);
         }
 
@@ -737,6 +757,53 @@ impl Board {
         if self.tool == Tool::Eraser {
             if let Some(p) = resp.hover_pos().filter(|p| rect.contains(*p)) {
                 painter.circle_stroke(p, ERASER_R * xf.s, Stroke::new(1.5, Color32::from_gray(120)));
+            }
+        }
+    }
+
+    /// Marking mode: drag a rectangle to colour-mark it; click a mark to recolour it, or to remove
+    /// it when it already has the active colour.
+    fn handle_mark(&mut self, resp: &egui::Response, xf: &Xf, rect: Rect, lesson: Option<&Lesson>, mk: crate::history::Mark) {
+        use egui::PointerButton::Primary;
+        let ptr = resp.interact_pointer_pos().filter(|p| rect.contains(*p));
+        if resp.drag_started_by(Primary) {
+            self.mark_from = ptr.map(|p| xf.to_board(p));
+            self.mark_to = self.mark_from;
+        }
+        if resp.dragged_by(Primary) {
+            if let Some(p) = resp.interact_pointer_pos() {
+                self.mark_to = Some(xf.to_board(p));
+            }
+        }
+        if let (Some(a), Some(b)) = (self.mark_from, self.mark_to) {
+            let [r, g, bl] = mk.rgb();
+            let painter = resp.ctx.layer_painter(resp.layer_id).with_clip_rect(rect);
+            let rc = Rect::from_two_pos(xf.p(a.x, a.y), xf.p(b.x, b.y));
+            painter.rect_filled(rc, CornerRadius::same(4), Color32::from_rgba_unmultiplied(r, g, bl, 45));
+            painter.rect_stroke(rc, CornerRadius::same(4), Stroke::new(2.0, Color32::from_rgb(r, g, bl)), egui::StrokeKind::Inside);
+        }
+        if resp.drag_stopped_by(Primary) {
+            if let (Some(a), Some(b)) = (self.mark_from.take(), self.mark_to.take()) {
+                let r = Rect::from_two_pos(a, b);
+                if r.width() > 12.0 && r.height() > 12.0 {
+                    let page = match (lesson, &self.layout) {
+                        (Some(l), Some((_, lay))) => page_at(l, lay, r.center()),
+                        _ => None,
+                    }
+                    .unwrap_or(self.cur_page);
+                    self.marks.push(crate::history::Area { page, mark: mk, rect: Some([r.min.x, r.min.y, r.max.x, r.max.y]), note: String::new() });
+                }
+            }
+        } else if resp.clicked_by(Primary) {
+            if let Some(p) = ptr.map(|p| xf.to_board(p)) {
+                let hit = self.marks.iter().rposition(|m| m.rect.is_some_and(|[x0, y0, x1, y1]| Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)).contains(p)));
+                if let Some(i) = hit {
+                    if self.marks[i].mark == mk {
+                        self.marks.remove(i);
+                    } else {
+                        self.marks[i].mark = mk;
+                    }
+                }
             }
         }
     }
@@ -1008,6 +1075,46 @@ impl Board {
         Ok(n)
     }
 
+    /// SVG elements for the weak-area marks and the student's notes inside `area` ([x0, y0, x1, y1]).
+    pub fn overlay_svg_in(&self, area: [f32; 4]) -> String {
+        let a = Rect::from_min_max(Pos2::new(area[0], area[1]), Pos2::new(area[2], area[3]));
+        let mut out = String::new();
+        for m in &self.marks {
+            if let Some([x0, y0, x1, y1]) = m.rect {
+                if Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)).intersects(a) {
+                    let [r, g, b] = m.mark.rgb();
+                    out.push_str(&format!(
+                        "<rect x=\"{x0}\" y=\"{y0}\" width=\"{}\" height=\"{}\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"0.18\" stroke=\"#{r:02x}{g:02x}{b:02x}\" stroke-width=\"3\"/>\n",
+                        x1 - x0, y1 - y0
+                    ));
+                }
+            }
+        }
+        for s in &self.strokes {
+            if !s.pts.iter().any(|p| a.contains(*p)) {
+                continue;
+            }
+            let [r, g, bl, al] = s.color.to_srgba_unmultiplied();
+            let paint = format!("#{r:02x}{g:02x}{bl:02x}");
+            if let Some(t) = &s.text {
+                let esc = t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                out.push_str(&format!(
+                    "<text x=\"{}\" y=\"{}\" font-size=\"{}\" dominant-baseline=\"middle\" fill=\"{paint}\">{esc}</text>\n",
+                    s.pts[0].x, s.pts[0].y, s.width
+                ));
+                continue;
+            }
+            let list: Vec<String> = s.pts.iter().map(|p| format!("{},{}", p.x, p.y)).collect();
+            let fill = if s.fill { format!("{paint}\" fill-opacity=\"0.2") } else { "none".into() };
+            let dash = if s.dashed { " stroke-dasharray=\"8 6\"" } else { "" };
+            out.push_str(&format!(
+                "<polyline points=\"{}\" stroke=\"{paint}\" stroke-opacity=\"{:.2}\" stroke-width=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"{fill}\"{dash}/>\n",
+                list.join(" "), al as f32 / 255.0, s.width
+            ));
+        }
+        out
+    }
+
     /// The student's notes alone as an SVG picture.
     pub fn notes_svg(&self) -> Option<String> {
         let b = self.ink_bounds()?;
@@ -1184,7 +1291,7 @@ fn is_textual(op: &Op) -> bool {
 
 /// Pieces that only make sense on something else (a plot on its graph, a connector between nodes).
 fn is_dependent(o: &Obj) -> bool {
-    matches!(o.kind.as_str(), "plot" | "param" | "area" | "point" | "segment" | "label" | "connect" | "angle" | "dimension" | "highlight" | "line" | "arrow" | "component")
+    matches!(o.kind.as_str(), "plot" | "param" | "area" | "point" | "segment" | "label" | "connect" | "angle" | "dimension" | "highlight" | "line" | "arrow" | "component" | "hatch")
 }
 
 /// Free-standing writing that may be moved without breaking a diagram.
@@ -1254,7 +1361,7 @@ fn compute_layout(l: &Lesson) -> Layout {
         let mut block: Option<Rect> = None;
         let new: Vec<&Obj> = objs.iter().filter(|o| !cur.contains_key(&o.id)).collect();
         let own: Vec<Option<Rect>> = new.iter().map(|o| o.bbox().map(bbox_rect)).collect();
-        let anchor = |o: &Obj| matches!(o.kind.as_str(), "graph" | "table" | "bar" | "pie" | "number_line" | "venn" | "timeline");
+        let anchor = |o: &Obj| matches!(o.kind.as_str(), "graph" | "table" | "bar" | "pie" | "number_line" | "venn" | "timeline" | "beam" | "forces" | "mohr" | "bode" | "timing");
         // Parts of one figure (graph and plot, circuit pieces, box and its words) move together.
         let mut group: Vec<usize> = (0..new.len()).collect();
         for a in 0..new.len() {
@@ -1345,6 +1452,89 @@ fn compute_layout(l: &Lesson) -> Layout {
 }
 
 /// Faint divider + label above every board after the first, so stacked boards read as pages.
+/// One board of a lesson, as needed for the printable handout.
+pub struct BoardExport {
+    /// Document page the board was taught from.
+    pub page: Option<usize>,
+    /// Placed bounds [x0, y0, x1, y1] on the canvas.
+    pub bounds: [f32; 4],
+    /// Finished objects with the canvas shift to apply to their ops.
+    pub objects: Vec<([f32; 2], Vec<Op>)>,
+    /// Steps that were taught on this board.
+    pub steps: std::ops::Range<usize>,
+}
+
+/// Every board of the lesson in its finished state, in canvas coordinates.
+pub fn export_boards(l: &Lesson) -> Vec<BoardExport> {
+    let lay = compute_layout(l);
+    let n = l.built.len();
+    (0..lay.page_last.len())
+        .filter_map(|q| {
+            let first = (0..n).find(|&i| lay.page_of.get(i) == Some(&q))?;
+            let last = *lay.page_last.get(q)?;
+            let r = board_rect(&lay, q)?;
+            let objects = scene_at(l, last, BIG_T)
+                .into_iter()
+                .filter(|o| o.prog > 0.0)
+                .map(|o| {
+                    let s = lay.shift_of(last, &o.id);
+                    ([s.x, s.y], o.ops)
+                })
+                .collect();
+            Some(BoardExport { page: l.built[first].page, bounds: [r.min.x, r.min.y, r.max.x, r.max.y], objects, steps: first..last + 1 })
+        })
+        .collect()
+}
+
+/// Placed rectangle of board `q` (all content of that board).
+fn board_rect(lay: &Layout, q: usize) -> Option<Rect> {
+    let mut r = Rect::NOTHING;
+    for (b, &pg) in lay.blocks.iter().zip(&lay.page_of) {
+        if let (Some(b), true) = (b, pg == q) {
+            r = r.union(*b);
+        }
+    }
+    r.is_positive().then_some(r)
+}
+
+/// Document page that the board nearest to `pt` was taught from.
+fn page_at(l: &Lesson, lay: &Layout, pt: Pos2) -> Option<usize> {
+    let (_, q) = (0..lay.page_last.len())
+        .filter_map(|q| Some((board_rect(lay, q)?.distance_to_pos(pt), q)))
+        .filter(|(d, _)| *d < 120.0)
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+    (0..l.built.len()).find(|&i| lay.page_of.get(i) == Some(&q)).and_then(|i| l.built[i].page)
+}
+
+/// Small "p. N" watermark in the corner of every board (the document page it came from),
+/// plus a colour dot when the whole page was marked.
+fn draw_page_numbers(p: &egui::Painter, xf: &Xf, l: &Lesson, lay: &Layout, idx: usize, marks: &[crate::history::Area]) {
+    let cur = lay.page_of.get(idx).copied().unwrap_or(0);
+    for q in 0..=cur {
+        let Some(r) = board_rect(lay, q) else { continue };
+        let Some(page) = (0..l.built.len()).find(|&i| lay.page_of.get(i) == Some(&q)).and_then(|i| l.built[i].page) else { continue };
+        let size = (12.0 * xf.s.clamp(0.7, 1.6)).max(9.0);
+        let at = xf.p(r.max.x, r.min.y) + Vec2::new(-6.0, 4.0);
+        p.text(at, Align2::RIGHT_TOP, format!("p. {}", page + 1), FontId::proportional(size), Color32::from_rgba_unmultiplied(110, 118, 138, 150));
+        if let Some(m) = marks.iter().find(|a| a.rect.is_none() && a.page == page) {
+            let [cr, cg, cb] = m.mark.rgb();
+            p.circle_filled(at - Vec2::new(size * 2.8, -size * 0.55), size * 0.45, Color32::from_rgb(cr, cg, cb));
+        }
+    }
+}
+
+/// Colour-coded weak-area rectangles.
+fn draw_marks(p: &egui::Painter, xf: &Xf, marks: &[crate::history::Area]) {
+    for a in marks {
+        if let Some([x0, y0, x1, y1]) = a.rect {
+            let [r, g, b] = a.mark.rgb();
+            let rc = Rect::from_min_max(xf.p(x0, y0), xf.p(x1, y1));
+            p.rect_filled(rc, CornerRadius::same(4), Color32::from_rgba_unmultiplied(r, g, b, 45));
+            p.rect_stroke(rc, CornerRadius::same(4), Stroke::new(2.0, Color32::from_rgb(r, g, b)), egui::StrokeKind::Inside);
+        }
+    }
+}
+
 fn draw_page_marks(p: &egui::Painter, xf: &Xf, lay: &Layout, idx: usize, rect: Rect) {
     let cur = lay.page_of.get(idx).copied().unwrap_or(0);
     for q in 1..=cur {
