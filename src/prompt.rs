@@ -111,6 +111,7 @@ Let the app compute curves, shapes, ticks and layout. NEVER list points of a fun
 ## Text and maths
 - {"type":"text","text":"2x + 3 = 11","x":40,"y":60,"size":28,"color":"black","bold":false,"align":"left"}   align: left|center|right (which side of x the text hangs on)
 - {"type":"frac","num":"x+1","den":"2","x":40,"y":120,"size":28,"color":"black"}   a stacked fraction (about 2.8 x size tall)
+- {"type":"math","expr":"x = frac(-b pm sqrt(b^2 - 4ac), 2a)","x":40,"y":200,"size":28}   any 2D equation; (x, y) = top-left. Syntax: a^2 x_1 x^{n+1}, frac(a,b) sqrt(x) root(3,x) sum(i=1,n) prod(i=1,n) int(0,1) lim(x->0) matrix(a,b;c,d) det(a,b;c,d) cases(x, x>0; -x, x<0) vec(v) bar(x) hat(n), greek by name (alpha theta Delta), inf partial nabla pm times cdot approx <= >= != ->. Prefer math over text for anything with powers, roots, sums, integrals or matrices. No LaTeX backslashes.
 
 ## Graphs (coordinate plane)
 - {"type":"graph","id":"g","x":220,"y":70,"w":560,"h":360,"xmin":-5,"xmax":5,"ymin":-5,"ymax":5,"xstep":1,"ystep":1,"grid":true,"axes":true,"ticks":true,"xlabel":"x","ylabel":"y","title":"...","xlog":false,"ylog":false}   xlog/ylog: logarithmic axis (limits must be above zero; use for Bode, semi-log, S-N, TTT, flow charts of decades)   defaults: centred, 560x360, window -5..5. Choose a window that shows the interesting parts (intercepts, extremes).
@@ -161,7 +162,7 @@ Any op with a "graph" field uses graph coordinates; without it, board coordinate
 - {"type":"device","kind":"npn","x":500,"y":300,"label":"Q1"}   pins relative to (x,y): npn pnp base(-40,0) collector(20,-40) emitter(20,40); nmos pmos gate(-40,0) drain(20,-40) source(20,40); opamp minus(-50,-18) plus(-50,18) out(50,0); and or nand nor xor inputs(-50,-15),(-50,15) out(50,0); not in(-50,0) out(50,0)
 - {"type":"model3d","x":300,"y":350,"scale":180,"points":[[0,0,0],[1,0,0],[1,1,0],[0,1,0]],"edges":[[0,1],[1,2],[2,3],[3,0]],"hidden":[],"dots":[0,1,2,3],"labels":["O"]}   any 3D wireframe (y up; x,y = screen position of the origin): prisms, pyramids, axes, planes, crystal unit cells (dots = atoms). hidden edges are dashed
 - {"type":"solid","kind":"cylinder","x":500,"y":300,"r":80,"h":200,"label":"billet"}   kind: cylinder cone sphere, centred at x,y
-- {"type":"shape","kind":"beam","x":500,"y":300,"w":300,"h":100,"label":"AB"}   ready-made drawing centred at x,y. kind: parallelogram trapezium rhombus kite semicircle sector annulus star cross cube cuboid pyramid prism frustum hemisphere pin_support roller_support fixed_support beam point_load udl moment spring damper gear pulley ground fuse voltmeter ammeter motor generator transformer valve pump tank heat_exchanger convex_lens concave_lens concave_mirror incline pendulum benzene beaker flask warning_sign high_voltage_sign prohibition_sign mandatory_sign brace matrix_brackets axes3d north_arrow
+- {"type":"shape","kind":"beam","x":500,"y":300,"w":300,"h":100,"label":"AB"}   ready-made drawing centred at x,y. kind: parallelogram trapezium rhombus kite semicircle sector annulus star cross cube cuboid pyramid prism frustum hemisphere pin_support roller_support fixed_support beam point_load udl moment spring damper gear pulley ground fuse voltmeter ammeter motor generator transformer valve pump tank heat_exchanger convex_lens concave_lens concave_mirror incline pendulum benzene beaker flask warning_sign high_voltage_sign prohibition_sign mandatory_sign brace matrix_brackets axes3d north_arrow i_section t_section angle_section channel_section box_section bolt bearing check_valve compressor mixer
 - Metallurgy: for TTT/CCT curves use a graph with xlog:true and time in seconds. Phase diagrams: graph, plot or segment for boundaries, label for regions.
 - {"type":"highlight","x":40,"y":40,"w":200,"h":36,"color":"yellow"}   translucent marker behind/over text
 
@@ -286,7 +287,7 @@ mod tests {
     #[test]
     fn every_op_and_edit_is_documented() {
         for name in [
-            "text", "frac", "line", "arrow", "rect", "ellipse", "path", "arc", "highlight", "graph", "plot", "param", "area", "point", "segment", "label", "polygon", "regular_polygon", "triangle", "circle", "angle", "number_line", "table", "venn", "component", "device", "model3d", "solid", "shape", "svg", "timeline", "bar", "pie", "node", "connect", "dimension", "beam", "forces", "mohr", "bode", "timing", "hatch", "erase", "move", "scale", "recolor", "set_text", "mark",
+            "text", "frac", "math", "line", "arrow", "rect", "ellipse", "path", "arc", "highlight", "graph", "plot", "param", "area", "point", "segment", "label", "polygon", "regular_polygon", "triangle", "circle", "angle", "number_line", "table", "venn", "component", "device", "model3d", "solid", "shape", "svg", "timeline", "bar", "pie", "node", "connect", "dimension", "beam", "forces", "mohr", "bode", "timing", "hatch", "erase", "move", "scale", "recolor", "set_text", "mark",
         ] {
             assert!(LESSON_SYSTEM_PROMPT.contains(&format!("\"type\":\"{name}\"")), "the prompt does not document \"{name}\"");
         }

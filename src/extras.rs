@@ -10,6 +10,7 @@ pub const SHAPES: &[(&str, &str)] = &[
     ("Electrical", "ground fuse voltmeter ammeter motor generator transformer"),
     ("Process plant", "valve pump tank heat_exchanger"),
     ("Physics", "convex_lens concave_lens concave_mirror incline pendulum"),
+    ("Sections and plant parts", "i_section t_section angle_section channel_section box_section bolt bearing check_valve compressor mixer"),
     ("Chemistry", "benzene beaker flask"),
     ("Safety signs", "warning_sign high_voltage_sign prohibition_sign mandatory_sign"),
     ("Maths and drawing", "brace matrix_brackets axes3d north_arrow"),

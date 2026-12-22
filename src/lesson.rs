@@ -229,6 +229,19 @@ pub enum Op {
         #[serde(default)]
         align: Option<String>,
     },
+    /// Linear maths notation, laid out in two dimensions by `mathtext.rs`.
+    Math {
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        #[serde(deserialize_with = "de_str")]
+        expr: String,
+        #[serde(default = "d_size")]
+        size: f32,
+        #[serde(default)]
+        color: Option<String>,
+    },
     Frac {
         #[serde(default)]
         x: Option<f32>,
@@ -963,6 +976,7 @@ impl Op {
         matches!(
             self,
             Op::Graph { .. }
+                | Op::Math { .. }
                 | Op::Plot { .. }
                 | Op::Param { .. }
                 | Op::Area { .. }
@@ -1003,6 +1017,7 @@ impl Op {
         match self {
             Op::Text { .. } => "text",
             Op::Frac { .. } => "frac",
+            Op::Math { .. } => "math",
             Op::Line { .. } => "line",
             Op::Arrow { .. } => "arrow",
             Op::Rect { .. } => "rect",
@@ -1035,6 +1050,7 @@ impl Op {
                 "mohr" => "mohr",
                 "bode" => "bode",
                 "timing" => "timing",
+                "math" => "math",
                 "hatch" => "hatch",
                 _ => "group",
             },
@@ -1352,6 +1368,13 @@ pub fn layout(lesson: &mut Lesson) {
                     x.get_or_insert(MARGIN_X);
                     let yy = *y.get_or_insert(cursor_y);
                     cursor_y = cursor_y.max(yy + size * 2.8);
+                }
+                Op::Math { x, y, expr, size, .. } => {
+                    let size = size.clamp(10.0, 80.0);
+                    x.get_or_insert(MARGIN_X);
+                    let h = crate::mathtext::layout(expr, size).map_or(size * 1.5, |b| b.asc + b.desc);
+                    let yy = *y.get_or_insert(cursor_y);
+                    cursor_y = cursor_y.max(yy + h + size * 0.3);
                 }
                 Op::Table { x, y, rows, row_h, size, .. } => {
                     x.get_or_insert(MARGIN_X);

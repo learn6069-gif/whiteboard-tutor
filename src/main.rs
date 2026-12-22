@@ -5,6 +5,7 @@ mod board;
 mod config;
 mod document;
 mod lesson;
+mod mathtext;
 mod tutor;
 mod tools;
 mod geom;

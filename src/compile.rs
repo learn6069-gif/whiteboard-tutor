@@ -389,6 +389,7 @@ impl Ctx {
                 vec![Op::Path { points: pts, color: color.clone(), width: *width, closed: *closed, fill: fill.clone(), dashed: *dashed, smooth: false }]
             }
             Op::Graph { .. } => self.graph(id, op),
+            Op::Math { .. } => self.math(op),
             Op::Plot { .. } => self.plot(op),
             Op::Param { .. } => self.param(op),
             Op::Area { .. } => self.area(op),
@@ -1213,6 +1214,32 @@ impl Ctx {
             out.push(text_c(p[0] + 14.0, p[1] - 12.0, l, 20.0, INK_HEX, "left", false));
         }
         out
+    }
+
+    /// An equation; (x, y) is its top-left corner.
+    fn math(&mut self, op: &Op) -> Vec<Op> {
+        let Op::Math { x, y, expr, size, color } = op else { return vec![] };
+        let (x, y, size) = (x.unwrap_or(40.0), y.unwrap_or(36.0), size.clamp(10.0, 80.0));
+        let c = col(color, INK_HEX);
+        let b = match crate::mathtext::layout(expr, size) {
+            Ok(b) => b,
+            Err(e) => {
+                self.warn(format!("math \"{expr}\": {e}"));
+                return vec![];
+            }
+        };
+        let base = y + b.asc;
+        b.items
+            .into_iter()
+            .map(|it| match it {
+                crate::mathtext::Item::Text { x: tx, base: tb, size, text } => {
+                    text_c(x + tx, base + tb - size * 0.85, &text, size, &c, "left", false)
+                }
+                crate::mathtext::Item::Line(p) => {
+                    polyline(p.iter().map(|p| [x + p[0], base + p[1]]).collect(), &c, 2.0, false)
+                }
+            })
+            .collect()
     }
 
     fn shape(&mut self, op: &Op) -> Vec<Op> {

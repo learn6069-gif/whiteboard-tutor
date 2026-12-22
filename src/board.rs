@@ -1296,7 +1296,7 @@ fn is_dependent(o: &Obj) -> bool {
 
 /// Free-standing writing that may be moved without breaking a diagram.
 fn nudgeable(o: &Obj) -> bool {
-    matches!(o.kind.as_str(), "text" | "frac" | "label" | "table") || (!o.ops.is_empty() && o.ops.iter().all(is_textual))
+    matches!(o.kind.as_str(), "text" | "frac" | "math" | "label" | "table") || (!o.ops.is_empty() && o.ops.iter().all(is_textual))
 }
 
 /// Canvas rectangles already taken, one per area, as [left, top, right, bottom].
@@ -1383,6 +1383,24 @@ fn compute_layout(l: &Lesson) -> Layout {
                 }
             }
         }
+        // A circuit is a figure of its own, and the short labels written beside it travel with it.
+        let electric = |o: &Obj| matches!(o.kind.as_str(), "component" | "device");
+        for a in 0..new.len() {
+            if !nudgeable(new[a]) || anchor(new[a]) {
+                continue;
+            }
+            let Some(ra) = own[a].filter(|r| r.width() < 320.0 && r.height() < 70.0) else { continue };
+            let circuit = (0..new.len()).find(|&b| {
+                electric(new[b]) && {
+                    let parts = (0..new.len()).filter(|&k| group[k] == group[b] && !nudgeable(new[k]));
+                    parts.filter_map(|k| own[k]).reduce(|x, y| x.union(y)).is_some_and(|r| r.expand(40.0).intersects(ra))
+                }
+            });
+            if let Some(b) = circuit {
+                let (from, to) = (group[a], group[b]);
+                group.iter_mut().filter(|g| **g == from).for_each(|g| *g = to);
+            }
+        }
         for g in 0..new.len() {
             let members: Vec<usize> = (0..new.len()).filter(|&k| group[k] == g).collect();
             if members.is_empty() {
@@ -1393,6 +1411,7 @@ fn compute_layout(l: &Lesson) -> Layout {
             // connectors and arrows may cross earlier text or tables without belonging to them;
             // such a figure must be moved clear instead of being pinned on top of the writing.
             let own_figure = members.iter().any(|&k| !is_dependent(new[k]));
+            let circuit = members.iter().any(|&k| electric(new[k]));
             let host = members.iter().find_map(|&k| {
                 let o = new[k];
                 if let Some(s) = o.attached.as_ref().and_then(|a| cur.get(a)) {
@@ -1402,12 +1421,40 @@ fn compute_layout(l: &Lesson) -> Layout {
                 let dependent = is_dependent(o);
                 placed.iter()
                     .find(|(p, _, kind)| {
-                        (dependent && p.intersects(r) && !(own_figure && matches!(kind.as_str(), "text" | "frac" | "table" | "label")))
+                        // a circuit only continues an earlier circuit; it never lands on writing or charts
+                        if circuit {
+                            return matches!(kind.as_str(), "component" | "device" | "line" | "arrow") && p.intersects(r);
+                        }
+                        // a chart may carry short notes, but not a heading
+                        if nudgeable(o) && matches!(kind.as_str(), "bar" | "pie" | "timeline" | "number_line") && r.width() > p.width() * 0.35 {
+                            return false;
+                        }
+                        (dependent && p.intersects(r) && !(own_figure && matches!(kind.as_str(), "text" | "frac" | "math" | "table" | "label")))
                             || (kind == "graph" && !anchor(o) && !nudgeable(o) && p.contains(r.center()))
-                            || (!matches!(kind.as_str(), "text" | "frac" | "table" | "label") && !anchor(o) && p.contains_rect(r))
+                            || (!matches!(kind.as_str(), "text" | "frac" | "math" | "table" | "label") && !anchor(o) && p.contains_rect(r))
                             || (matches!(o.kind.as_str(), "rect" | "ellipse") && r.contains_rect(*p))
                     })
                     .map(|h| h.1)
+            });
+            // Loose writing pinned to a figure still must not land on earlier writing.
+            let loose = members.iter().all(|&k| nudgeable(new[k]) && new[k].attached.is_none());
+            let host = host.map(|h| {
+                if !loose {
+                    return h;
+                }
+                let Some(r) = members.iter().filter_map(|&k| own[k]).reduce(|a, b| a.union(b)) else { return h };
+                let start = r.translate(h);
+                let mut moved = start;
+                while let Some(low) = placed.iter()
+                    .filter(|(_, _, kind)| matches!(kind.as_str(), "text" | "frac" | "math" | "table" | "label"))
+                    .map(|(p, s, _)| p.translate(*s))
+                    .filter(|p| p.intersects(moved.expand(5.0)))
+                    .map(|p| p.max.y)
+                    .reduce(f32::max)
+                {
+                    moved = moved.translate(Vec2::new(0.0, low + 10.0 - moved.min.y));
+                }
+                h + (moved.min - start.min)
             });
             let shift = host.unwrap_or_else(|| {
                 let Some(mut r) = members.iter().filter_map(|&k| own[k]).reduce(|a, b| a.union(b)) else { return page_off };
@@ -1922,6 +1969,41 @@ mod tests {
     }
 
     #[test]
+    fn circuits_and_headings_are_not_drawn_over_earlier_work() {
+        let l = lesson(
+            r#"{"narration":"a","ops":[
+                {"type":"text","id":"t1","text":"Straight across the supply: I = V / R = 5 / 0.1 = 50 A","x":80,"y":100},
+                {"type":"text","id":"t2","text":"Time constant: L / R = 330 uH / 22.1 ohm = 15 us, settled in 75 us","x":80,"y":220},
+                {"type":"text","id":"t3","text":"With 10 ohm instead: twice the current, half the margin","x":80,"y":300}]},
+               {"narration":"b","ops":[
+                {"type":"component","id":"r","kind":"resistor","x1":200,"y1":130,"x2":380,"y2":130,"label":"22 ohm"},
+                {"type":"line","id":"w1","x1":200,"y1":130,"x2":200,"y2":340},
+                {"type":"component","id":"c","kind":"inductor","x1":380,"y1":130,"x2":380,"y2":340,"label":"330 uH coil"},
+                {"type":"line","id":"w2","x1":200,"y1":340,"x2":380,"y2":340},
+                {"type":"text","id":"n","text":"5 V","x":210,"y":220,"size":18}]},
+               {"narration":"c","ops":[{"type":"bar","id":"bar","labels":["a","b"],"values":[1.1,2.5],"title":"Power","x":150,"y":560,"w":700,"h":380}]},
+               {"narration":"d","ops":[{"type":"text","id":"h","text":"Minimum flyback-protected coil drive","x":180,"y":640}]}"#,
+        );
+        let lay = compute_layout(&l);
+        let objs = scene_at(&l, 3, BIG_T);
+        let rect = |id: &str| {
+            let o = objs.iter().find(|o| o.id == id).unwrap_or_else(|| panic!("no object {id}"));
+            bbox_rect(o.bbox().unwrap()).translate(lay.shift_of(3, id))
+        };
+        for part in ["r", "w1", "c", "w2", "n"] {
+            for old in ["t1", "t2", "t3"] {
+                assert!(!rect(part).intersects(rect(old)), "{part} overlaps {old}");
+            }
+        }
+        // the circuit stays in one piece
+        let s = lay.shift_of(3, "r");
+        for part in ["w1", "c", "w2", "n"] {
+            assert_eq!(lay.shift_of(3, part), s, "{part} came apart from the circuit");
+        }
+        assert!(!rect("h").intersects(rect("bar")), "heading is on the chart");
+    }
+
+    #[test]
     fn clear_starts_a_new_board_below() {
         let l = lesson(
             r#"{"narration":"a","ops":[{"type":"text","text":"first board","x":100,"y":100}]},
@@ -1935,6 +2017,22 @@ mod tests {
         let y1 = lay.shift_of(1, &second[0].id).y;
         assert!(y1 > y0 + PAGE_GAP - MARGIN_Y, "new board should sit below the first: {y0} vs {y1}");
         assert!(lay.block_for(1).unwrap().min.y > lay.block_for(0).unwrap().max.y);
+    }
+
+    #[test]
+    fn writing_inside_an_earlier_box_does_not_stack() {
+        let l = lesson(
+            r#"{"narration":"a","ops":[{"type":"rect","id":"box","x":100,"y":100,"w":500,"h":300}]},
+               {"narration":"b","ops":[{"type":"text","id":"one","text":"first","x":150,"y":150}]},
+               {"narration":"c","ops":[{"type":"text","id":"two","text":"second","x":150,"y":150}]}"#,
+        );
+        let lay = compute_layout(&l);
+        let objs = scene_at(&l, 2, BIG_T);
+        let rect = |id: &str| {
+            let o = objs.iter().find(|o| o.id == id).unwrap();
+            bbox_rect(o.bbox().unwrap()).translate(lay.shift_of(2, id))
+        };
+        assert!(!rect("one").intersects(rect("two")));
     }
 
     #[test]
