@@ -1361,7 +1361,7 @@ fn compute_layout(l: &Lesson) -> Layout {
         let mut block: Option<Rect> = None;
         let new: Vec<&Obj> = objs.iter().filter(|o| !cur.contains_key(&o.id)).collect();
         let own: Vec<Option<Rect>> = new.iter().map(|o| o.bbox().map(bbox_rect)).collect();
-        let anchor = |o: &Obj| matches!(o.kind.as_str(), "graph" | "table" | "bar" | "pie" | "number_line" | "venn" | "timeline" | "beam" | "forces" | "mohr" | "bode" | "timing");
+        let anchor = |o: &Obj| matches!(o.kind.as_str(), "graph" | "table" | "bar" | "pie" | "number_line" | "venn" | "timeline" | "beam" | "forces" | "mohr" | "bode" | "timing" | "kmap" | "smith" | "mech");
         // Parts of one figure (graph and plot, circuit pieces, box and its words) move together.
         let mut group: Vec<usize> = (0..new.len()).collect();
         for a in 0..new.len() {

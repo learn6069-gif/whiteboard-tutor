@@ -213,6 +213,18 @@ fn svg_paths(group: &usvg::Group, origin: P2, k: f32, out: &mut Vec<Op>) {
 
 // ---------------------------------------------------------------------------------- builders
 
+/// Turn a laid-out box whose top-left corner is (x, y) into drawing ops.
+fn emit(b: crate::mathtext::Bx, x: f32, y: f32, c: &str) -> Vec<Op> {
+    let base = y + b.asc;
+    b.items
+        .into_iter()
+        .map(|it| match it {
+            crate::mathtext::Item::Text { x: tx, base: tb, size, text } => text_c(x + tx, base + tb - size * 0.85, &text, size, c, "left", false),
+            crate::mathtext::Item::Line(p) => polyline(p.iter().map(|p| [x + p[0], base + p[1]]).collect(), c, 2.0, false),
+        })
+        .collect()
+}
+
 fn some(s: &str) -> Option<String> {
     Some(s.to_string())
 }
@@ -390,6 +402,12 @@ impl Ctx {
             }
             Op::Graph { .. } => self.graph(id, op),
             Op::Math { .. } => self.math(op),
+            Op::Mech { x, y, spec } => self.figure(crate::mech::draw(spec), *x, *y),
+            Op::Kmap { x, y, vars, ones, dontcare } => self.figure(crate::ece::kmap(vars, ones, dontcare, 24.0), *x, *y),
+            Op::Smith { x, y, r, xl, z0 } => {
+                let z0 = z0.filter(|z| *z > 0.0).unwrap_or(50.0);
+                self.figure(crate::ece::smith(r / z0, xl / z0, 200.0), *x, *y)
+            }
             Op::Plot { .. } => self.plot(op),
             Op::Param { .. } => self.param(op),
             Op::Area { .. } => self.area(op),
@@ -1228,18 +1246,17 @@ impl Ctx {
                 return vec![];
             }
         };
-        let base = y + b.asc;
-        b.items
-            .into_iter()
-            .map(|it| match it {
-                crate::mathtext::Item::Text { x: tx, base: tb, size, text } => {
-                    text_c(x + tx, base + tb - size * 0.85, &text, size, &c, "left", false)
-                }
-                crate::mathtext::Item::Line(p) => {
-                    polyline(p.iter().map(|p| [x + p[0], base + p[1]]).collect(), &c, 2.0, false)
-                }
-            })
-            .collect()
+        emit(b, x, y, &c)
+    }
+
+    fn figure(&mut self, b: Result<crate::mathtext::Bx, String>, x: Option<f32>, y: Option<f32>) -> Vec<Op> {
+        match b {
+            Ok(b) => emit(b, x.unwrap_or(40.0), y.unwrap_or(36.0), INK_HEX),
+            Err(e) => {
+                self.warn(e);
+                vec![]
+            }
+        }
     }
 
     fn shape(&mut self, op: &Op) -> Vec<Op> {

@@ -6,6 +6,8 @@ mod config;
 mod document;
 mod lesson;
 mod mathtext;
+mod mech;
+mod ece;
 mod tutor;
 mod tools;
 mod geom;

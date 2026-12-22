@@ -242,6 +242,40 @@ pub enum Op {
         #[serde(default)]
         color: Option<String>,
     },
+    /// Karnaugh map; the app finds the minimal expression.
+    Kmap {
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        #[serde(deserialize_with = "de_strs")]
+        vars: Vec<String>,
+        #[serde(default)]
+        ones: Vec<u32>,
+        #[serde(default)]
+        dontcare: Vec<u32>,
+    },
+    /// Smith chart for a load `r + jx` ohms on a `z0` line.
+    Smith {
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        r: f32,
+        #[serde(default)]
+        xl: f32,
+        #[serde(default)]
+        z0: Option<f32>,
+    },
+    /// Calculated mechanical figures, see `mech.rs`.
+    Mech {
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        #[serde(flatten)]
+        spec: crate::mech::Spec,
+    },
     Frac {
         #[serde(default)]
         x: Option<f32>,
@@ -977,6 +1011,9 @@ impl Op {
             self,
             Op::Graph { .. }
                 | Op::Math { .. }
+                | Op::Mech { .. }
+                | Op::Kmap { .. }
+                | Op::Smith { .. }
                 | Op::Plot { .. }
                 | Op::Param { .. }
                 | Op::Area { .. }
@@ -1018,6 +1055,9 @@ impl Op {
             Op::Text { .. } => "text",
             Op::Frac { .. } => "frac",
             Op::Math { .. } => "math",
+            Op::Mech { .. } => "mech",
+            Op::Kmap { .. } => "kmap",
+            Op::Smith { .. } => "smith",
             Op::Line { .. } => "line",
             Op::Arrow { .. } => "arrow",
             Op::Rect { .. } => "rect",
@@ -1051,6 +1091,9 @@ impl Op {
                 "bode" => "bode",
                 "timing" => "timing",
                 "math" => "math",
+                "mech" => "mech",
+                "kmap" => "kmap",
+                "smith" => "smith",
                 "hatch" => "hatch",
                 _ => "group",
             },
@@ -1375,6 +1418,23 @@ pub fn layout(lesson: &mut Lesson) {
                     let h = crate::mathtext::layout(expr, size).map_or(size * 1.5, |b| b.asc + b.desc);
                     let yy = *y.get_or_insert(cursor_y);
                     cursor_y = cursor_y.max(yy + h + size * 0.3);
+                }
+                Op::Kmap { x, y, vars, .. } => {
+                    x.get_or_insert(MARGIN_X);
+                    let yy = *y.get_or_insert(cursor_y);
+                    let rows = 1 << (vars.len().clamp(2, 4) / 2);
+                    cursor_y = cursor_y.max(yy + 24.0 * (5.0 + 2.4 * rows as f32));
+                }
+                Op::Smith { x, y, .. } => {
+                    x.get_or_insert(MARGIN_X);
+                    let yy = *y.get_or_insert(cursor_y);
+                    cursor_y = cursor_y.max(yy + 450.0);
+                }
+                Op::Mech { x, y, spec } => {
+                    x.get_or_insert(MARGIN_X);
+                    let yy = *y.get_or_insert(cursor_y);
+                    let h = crate::mech::draw(spec).map_or(0.0, |b| b.desc);
+                    cursor_y = cursor_y.max(yy + h + 16.0);
                 }
                 Op::Table { x, y, rows, row_h, size, .. } => {
                     x.get_or_insert(MARGIN_X);
