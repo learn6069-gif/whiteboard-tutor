@@ -733,7 +733,7 @@ impl App {
         self.chat_req = Some(id);
         self.chat_cancel = Arc::default();
         let covered = self.lesson.as_ref().map_or(String::new(), |l| {
-            let steps: String = l.steps.iter().enumerate().map(|(i, s)| format!("{}. {}\n", i + 1, s.narration.chars().take(100).collect::<String>())).collect();
+            let steps: String = l.steps.iter().enumerate().map(|(i, _)| format!("{}. {}\n", i + 1, l.narration(i).chars().take(100).collect::<String>())).collect();
             format!("\n\n--- ALREADY TAUGHT ON THE WHITEBOARD ({}) ---\n{steps}", l.title)
         });
         let covered = format!("{covered}{}", self.progress_summary());
@@ -1303,7 +1303,6 @@ impl App {
 
             // Narration caption.
             if let Some(l) = &self.lesson {
-                let s = &l.steps[self.step];
                 egui::Frame::new()
                     .fill(ui.visuals().faint_bg_color)
                     .corner_radius(CornerRadius::same(8))
@@ -1312,7 +1311,7 @@ impl App {
                         ui.set_width(ui.available_width());
                         ui.set_min_height(62.0);
                         ui.label(RichText::new(format!("{}  ·  step {}/{}", l.title, self.step + 1, l.steps.len())).small().weak());
-                        ui.label(RichText::new(&s.narration).size(16.0));
+                        ui.label(RichText::new(l.narration(self.step)).size(16.0));
                     });
             } else {
                 ui.add_space(4.0);

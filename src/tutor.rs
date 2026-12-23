@@ -229,7 +229,16 @@ where F: FnMut(&str) {
             lesson::parse_lesson(&ai::chat_stream(cfg, &msgs, true, &r.cancel, |d| on_delta(d))?)?
         }
     };
-    let mut problems = parsed.warnings.clone();
+    // A continuation may quote variables of the lesson on the board, so check it together with that.
+    let joined_problems = |parsed: &Parsed| -> Vec<String> {
+        let Some(existing) = &r.existing else { return parsed.warnings.clone() };
+        let before = existing.clone().rebuild();
+        let mut joined = existing.clone();
+        let mut problems: Vec<String> = parsed.warnings.iter().filter(|w| w.contains("was skipped")).cloned().collect();
+        problems.extend(joined.append(parsed.lesson.steps.clone()).into_iter().filter(|w| !before.contains(w)));
+        problems
+    };
+    let mut problems = joined_problems(&parsed);
     // For a continuation, edit operations may intentionally target ids from the old lesson.
     // Validate those only after appending to the existing scene.
     if r.existing.is_none() {
@@ -248,7 +257,7 @@ where F: FnMut(&str) {
     }
     if let Some(mut existing) = r.existing.clone() {
         let skipped = parsed.skipped_ops;
-        let mut warnings = parsed.warnings;
+        let mut warnings: Vec<String> = parsed.warnings.into_iter().filter(|w| w.contains("was skipped")).collect();
         let mut steps = parsed.lesson.steps;
         if r.new_area {
             if let Some(first) = steps.first_mut() {

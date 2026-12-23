@@ -2,6 +2,7 @@ mod ai;
 mod app;
 mod audio;
 mod board;
+mod calc;
 mod config;
 mod document;
 mod lesson;

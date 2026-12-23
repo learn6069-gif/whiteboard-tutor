@@ -147,6 +147,8 @@ struct Ctx {
     warnings: Vec<String>,
     step: usize,
     graph_counter: usize,
+    /// Calculated variables. They last for the whole lesson, across cleared boards.
+    env: crate::calc::Env,
 }
 
 // ---------------------------------------------------------------------------------- svg
@@ -349,6 +351,79 @@ impl Ctx {
                 self.warn(format!("{what} \"{src}\" could not be read ({m}); write it like x^2 - 3*x + 2 or sin(x)"));
                 None
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ calculations
+
+    /// Run `calc` ops and fill in `{=name}` everywhere else, in the order the ops are written.
+    fn resolve(&mut self, op: &Op) -> Op {
+        match op {
+            Op::Group { id, kind, ops, speed } => {
+                let ops: Vec<Op> = ops.iter().map(|o| self.resolve(o)).collect();
+                let calc = matches!(ops.as_slice(), [Op::Group { kind: Some(k), .. }] if k == "calc");
+                let kind = if calc { Some("calc".to_string()) } else { kind.clone() };
+                Op::Group { id: id.clone(), kind, ops, speed: *speed }
+            }
+            Op::Calc { x, y, code, show, size, color, seed, units } => {
+                if let Some(seed) = seed {
+                    self.env.seed(*seed);
+                }
+                let (lines, error) = self.env.run(code);
+                if let Some(e) = error {
+                    self.warn(format!("calc {e}"));
+                }
+                let (x, mut y) = (x.unwrap_or(40.0), y.unwrap_or(36.0));
+                let mut out = Vec::new();
+                if *show {
+                    for l in &lines {
+                        let value = l.value.show(6);
+                        let unit = units.get(&l.name).map(|u| format!(" {u}")).unwrap_or_default();
+                        let source = l.source.replace(" * ", " · ").replace('*', "·");
+                        let text = if l.source == value { format!("{} = {value}{unit}", l.name) } else { format!("{} = {source} = {value}{unit}", l.name) };
+                        out.push(Op::Text { x: Some(x), y: Some(y), text, size: *size, color: color.clone(), bold: false, align: None });
+                        y += size * 1.5;
+                    }
+                }
+                Op::Group { id: None, kind: Some("calc".into()), ops: out, speed: 1.0 }
+            }
+            other => self.fill(other),
+        }
+    }
+
+    fn fill_text(&mut self, text: &str) -> String {
+        let mut problems = Vec::new();
+        let out = crate::calc::substitute(text, &self.env, &mut problems);
+        problems.into_iter().for_each(|p| self.warn(p));
+        out
+    }
+
+    /// Fill `{=name}` in every string of an op.
+    fn fill(&mut self, op: &Op) -> Op {
+        let Ok(mut v) = serde_json::to_value(op) else { return op.clone() };
+        if !v.to_string().contains("{=") {
+            return op.clone();
+        }
+        self.fill_value(&mut v, matches!(op, Op::Plot { .. } | Op::Area { .. } | Op::Param { .. }), false);
+        serde_json::from_value(v).unwrap_or_else(|_| op.clone())
+    }
+
+    fn fill_value(&mut self, v: &mut serde_json::Value, curve: bool, formula: bool) {
+        use serde_json::Value;
+        match v {
+            Value::String(s) if s.contains("{=") => {
+                // inside a formula, keep the sign together with the number: (-2)^2, not -2^2
+                let src = if formula { s.replace("{=", "({=").replace('}', "})") } else { s.clone() };
+                *s = self.fill_text(&src);
+            }
+            Value::Array(a) => a.iter_mut().for_each(|x| self.fill_value(x, curve, formula)),
+            Value::Object(o) => {
+                for (k, x) in o.iter_mut() {
+                    let formula = curve && matches!(k.as_str(), "expr" | "expr2" | "x" | "y");
+                    self.fill_value(x, curve, formula);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1590,6 +1665,15 @@ impl Ctx {
     }
 }
 
+/// "name = value" for everything the lesson has calculated.
+pub fn variables(lesson: &Lesson) -> Vec<String> {
+    let mut ctx = Ctx::default();
+    for op in lesson.steps.iter().flat_map(|s| &s.ops) {
+        ctx.resolve(op);
+    }
+    ctx.env.names().iter().filter_map(|n| ctx.env.get(n).map(|v| format!("{n} = {}", v.show(6)))).collect()
+}
+
 /// Compile `lesson.steps` into `lesson.built`. Returns warnings about things the AI got wrong.
 pub fn build(lesson: &mut Lesson) -> Vec<String> {
     let mut ctx = Ctx::default();
@@ -1601,8 +1685,18 @@ pub fn build(lesson: &mut Lesson) -> Vec<String> {
             ctx.nodes.clear();
             ctx.last = None;
         }
-        let ops = step.ops.iter().enumerate().map(|(oi, op)| ctx.top(op, format!("s{}.{}", si + 1, oi + 1))).collect();
-        built.push(Step { narration: step.narration.clone(), clear: step.clear, place: step.place.clone(), ops, page: step.page });
+        let ops = step
+            .ops
+            .iter()
+            .enumerate()
+            .map(|(oi, op)| {
+                let op = ctx.resolve(op);
+                ctx.top(&op, format!("s{}.{}", si + 1, oi + 1))
+            })
+            .collect();
+        // after the ops, so narration can quote a result calculated in this step
+        let narration = ctx.fill_text(&step.narration);
+        built.push(Step { narration, clear: step.clear, place: step.place.clone(), ops, page: step.page });
     }
     lesson.built = built;
     let _ = geom::signed_area; // keep the module's helpers linked for tests
@@ -1637,6 +1731,31 @@ mod tests {
     fn warnings(ops: &str) -> Vec<String> {
         let raw = format!(r#"{{"title":"t","steps":[{{"narration":"n","ops":{ops}}}]}}"#);
         parse_lesson(&raw).unwrap().warnings
+    }
+
+    #[test]
+    fn calc_results_carry_into_later_steps() {
+        let raw = r#"{"title":"t","steps":[
+          {"narration":"Set up.","ops":[{"type":"calc","id":"c","code":"V = 12; R = 470; I = V / R","units":{"I":"A"}}]},
+          {"narration":"Power is {=P:3} watts.","clear":true,"ops":[
+             {"type":"calc","code":"P = V * I","show":false},
+             {"type":"text","id":"ans","text":"I = {=I:3} A"},
+             {"type":"graph","id":"g"},{"type":"plot","graph":"g","expr":"{=I}*x"}]}]}"#;
+        let p = parse_lesson(raw).unwrap();
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+        let texts: Vec<String> = prims(&p.lesson).into_iter().filter_map(|o| match o { Op::Text { text, .. } => Some(text), _ => None }).collect();
+        assert!(texts.iter().any(|t| t == "I = V / R = 0.0255319 A"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "I = 0.0255 A"), "{texts:?}");
+        assert_eq!(p.lesson.narration(1), "Power is 0.306 watts.");
+        assert_eq!(variables(&p.lesson).len(), 4);
+        assert!(p.lesson.steps[1].narration.contains("{=P:3}"), "the saved lesson keeps the reference");
+    }
+
+    #[test]
+    fn calc_errors_are_reported_not_guessed() {
+        let w = warnings(r#"[{"type":"calc","code":"a = 1/0"},{"type":"text","text":"{=a}"}]"#);
+        assert!(w.iter().any(|m| m.contains("division by zero")), "{w:?}");
+        assert!(w.iter().any(|m| m.contains("has no value")), "{w:?}");
     }
 
     #[test]

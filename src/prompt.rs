@@ -113,6 +113,14 @@ Let the app compute curves, shapes, ticks and layout. NEVER list points of a fun
 - {"type":"frac","num":"x+1","den":"2","x":40,"y":120,"size":28,"color":"black"}   a stacked fraction (about 2.8 x size tall)
 - {"type":"math","expr":"x = frac(-b pm sqrt(b^2 - 4ac), 2a)","x":40,"y":200,"size":28}   any 2D equation; (x, y) = top-left. Syntax: a^2 x_1 x^{n+1}, frac(a,b) sqrt(x) root(3,x) sum(i=1,n) prod(i=1,n) int(0,1) lim(x->0) matrix(a,b;c,d) det(a,b;c,d) cases(x, x>0; -x, x<0) vec(v) bar(x) hat(n), greek by name (alpha theta Delta), inf partial nabla pm times cdot approx <= >= != ->. Prefer math over text for anything with powers, roots, sums, integrals or matrices. No LaTeX backslashes.
 
+## Calculations — the app does the arithmetic, never you
+- {"type":"calc","code":"V = 12; R = 470; I = V / R","units":{"V":"V","R":"Ω","I":"A"}}   runs a small program and writes each line with its result. Also: "show":false (calculate without writing), "seed":7 (for random numbers), x, y, size, color.
+- Use calc for EVERY numeric result. Quote a result in any later text, label or narration as {=I} or {=I:3} (3 significant figures). Never type a calculated number yourself. Numeric fields such as "value" or "x" do not accept {=name}; inside plot "expr" it works.
+- Strict language: statements "name = expression" split by ";". Write every multiplication as *. A name is defined once and stays defined for the rest of the lesson. No units inside code; convert to SI first.
+- Operators + - * / ^ % ! == != < <= > >= and or not. Complex numbers with j (3 + 4*j). Lists [1,2,3], matrices [[1,2],[3,4]] (* is the matrix product).
+- Functions: sqrt cbrt exp ln log10 log2 abs arg conj re im sin cos tan asin acos atan atan2 sinh cosh tanh (radians; rad(30), deg(x)) floor ceil round(x,d) sign min max if(c,a,b); len at(list,k) sum mean median var stdev linspace(a,b,n) dot cross transpose det inv linsolve(A,b); sumof(k,1,n,expr) prodof(k,1,n,expr) solve(expr,x,lo,hi) integrate(expr,x,a,b) deriv(expr,x,at); gcd lcm nCr nPr fib isprime nextprime factors; rand() randint(lo,hi) randprime(lo,hi).
+- Constants: pi tau e g0 c0 h_planck k_B q_e N_A R_gas G_newton eps0 mu0 (SI).
+
 ## Graphs (coordinate plane)
 - {"type":"graph","id":"g","x":220,"y":70,"w":560,"h":360,"xmin":-5,"xmax":5,"ymin":-5,"ymax":5,"xstep":1,"ystep":1,"grid":true,"axes":true,"ticks":true,"xlabel":"x","ylabel":"y","title":"...","xlog":false,"ylog":false}   xlog/ylog: logarithmic axis (limits must be above zero; use for Bode, semi-log, S-N, TTT, flow charts of decades)   defaults: centred, 560x360, window -5..5. Choose a window that shows the interesting parts (intercepts, extremes).
 - {"type":"plot","graph":"g","expr":"x^2-4","domain":[-3,3],"color":"blue","width":3,"dashed":false,"label":"f(x)"}   y = f(x), evaluated by the app. "graph" defaults to the latest graph.
@@ -257,6 +265,10 @@ pub fn board_summary(lesson: &crate::lesson::Lesson) -> String {
             r + 70.0, l - 70.0, b + 70.0, t - 70.0
         ));
     }
+    let variables = crate::compile::variables(lesson);
+    if !variables.is_empty() {
+        s.push_str(&format!("Calculated variables (quote them as {{=name}}, do not define them again): {}\n", variables.join(", ")));
+    }
     if objs.is_empty() {
         s.push_str("The board is currently empty.\n");
         return s;
@@ -305,7 +317,7 @@ mod tests {
     #[test]
     fn every_op_and_edit_is_documented() {
         for name in [
-            "text", "frac", "math", "kmap", "smith", "mech", "line", "arrow", "rect", "ellipse", "path", "arc", "highlight", "graph", "plot", "param", "area", "point", "segment", "label", "polygon", "regular_polygon", "triangle", "circle", "angle", "number_line", "table", "venn", "component", "device", "model3d", "solid", "shape", "svg", "timeline", "bar", "pie", "node", "connect", "dimension", "beam", "forces", "mohr", "bode", "timing", "hatch", "erase", "move", "scale", "recolor", "set_text", "mark",
+            "calc", "text", "frac", "math", "kmap", "smith", "mech", "line", "arrow", "rect", "ellipse", "path", "arc", "highlight", "graph", "plot", "param", "area", "point", "segment", "label", "polygon", "regular_polygon", "triangle", "circle", "angle", "number_line", "table", "venn", "component", "device", "model3d", "solid", "shape", "svg", "timeline", "bar", "pie", "node", "connect", "dimension", "beam", "forces", "mohr", "bode", "timing", "hatch", "erase", "move", "scale", "recolor", "set_text", "mark",
         ] {
             assert!(LESSON_SYSTEM_PROMPT.contains(&format!("\"type\":\"{name}\"")), "the prompt does not document \"{name}\"");
         }

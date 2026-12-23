@@ -229,6 +229,28 @@ pub enum Op {
         #[serde(default)]
         align: Option<String>,
     },
+    /// A program in the calculation language (see `calc.rs`). Later text quotes results as `{=name}`.
+    Calc {
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        #[serde(deserialize_with = "de_str")]
+        code: String,
+        /// Write the working on the board.
+        #[serde(default = "d_true")]
+        show: bool,
+        #[serde(default = "d_size")]
+        size: f32,
+        #[serde(default)]
+        color: Option<String>,
+        /// Restarts the random numbers; the same seed gives the same numbers.
+        #[serde(default)]
+        seed: Option<u64>,
+        /// Unit written after a result, by variable name.
+        #[serde(default)]
+        units: std::collections::BTreeMap<String, String>,
+    },
     /// Linear maths notation, laid out in two dimensions by `mathtext.rs`.
     Math {
         #[serde(default)]
@@ -1010,6 +1032,7 @@ impl Op {
         matches!(
             self,
             Op::Graph { .. }
+                | Op::Calc { .. }
                 | Op::Math { .. }
                 | Op::Mech { .. }
                 | Op::Kmap { .. }
@@ -1055,6 +1078,7 @@ impl Op {
             Op::Text { .. } => "text",
             Op::Frac { .. } => "frac",
             Op::Math { .. } => "math",
+            Op::Calc { .. } => "calc",
             Op::Mech { .. } => "mech",
             Op::Kmap { .. } => "kmap",
             Op::Smith { .. } => "smith",
@@ -1217,7 +1241,8 @@ impl Lesson {
         self.steps.len()
     }
     pub fn narration(&self, i: usize) -> &str {
-        self.steps.get(i).map(|s| s.narration.as_str()).unwrap_or("")
+        // the compiled narration has `{=name}` replaced by the calculated value
+        self.built.get(i).or_else(|| self.steps.get(i)).map(|s| s.narration.as_str()).unwrap_or("")
     }
     /// Playback length of step `i` (from the compiled ops).
     pub fn duration(&self, i: usize) -> f32 {
@@ -1411,6 +1436,15 @@ pub fn layout(lesson: &mut Lesson) {
                     x.get_or_insert(MARGIN_X);
                     let yy = *y.get_or_insert(cursor_y);
                     cursor_y = cursor_y.max(yy + size * 2.8);
+                }
+                Op::Calc { x, y, code, show, size, .. } => {
+                    if *show {
+                        let size = size.clamp(10.0, 80.0);
+                        x.get_or_insert(MARGIN_X);
+                        let yy = *y.get_or_insert(cursor_y);
+                        let lines = code.split(['\n', ';']).filter(|s| s.contains('=')).count();
+                        cursor_y = cursor_y.max(yy + lines as f32 * size * 1.5);
+                    }
                 }
                 Op::Math { x, y, expr, size, .. } => {
                     let size = size.clamp(10.0, 80.0);
