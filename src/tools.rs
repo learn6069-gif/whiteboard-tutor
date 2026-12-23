@@ -374,6 +374,20 @@ pub fn ocr_image_bytes(cfg: &ToolCfg, image: &[u8], ext: &str, psm: u8) -> Resul
     Ok(clean_ocr(&String::from_utf8_lossy(&out.stdout)))
 }
 
+/// Every word with its position on the picture, in Tesseract's tab-separated form.
+pub fn ocr_tsv(cfg: &ToolCfg, image: &[u8], ext: &str, psm: u8) -> Result<String> {
+    let tmp = TempDir::new()?;
+    let input = tmp.0.join(format!("in.{ext}"));
+    std::fs::write(&input, image).map_err(|e| anyhow!("cannot write a temporary image: {e}"))?;
+    let lang = if cfg.lang.trim().is_empty() { "eng" } else { cfg.lang.trim() };
+    let args = vec![os(&input), os("stdout"), os("-l"), os(lang), os("--psm"), os(psm.to_string()), os("--dpi"), os(cfg.ocr_dpi.clamp(70, 600).to_string()), os("tsv")];
+    let out = exec(cfg, Tool::Tesseract, &args, Duration::from_secs(180))?;
+    if !out.ok {
+        bail!("Tesseract failed (exit {}): {}", out.code.unwrap_or(-1), first_line(&out.stderr));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// Tidy OCR output: unified line ends, no trailing blanks, at most one empty line in a row.
 pub fn clean_ocr(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

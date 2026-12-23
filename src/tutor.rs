@@ -159,6 +159,18 @@ pub fn spawn_reread(n: &Notifier, cfg: Config, p: PageRef) {
     });
 }
 
+/// Positions of labels, shapes and lines. Only a hint, so a failure never stops the request.
+fn figure_hint(cfg: &Config, p: &PageRef) -> String {
+    if !cfg.figure_layout {
+        return String::new();
+    }
+    p.src
+        .render_for_ocr(p.page)
+        .and_then(|png| prepare_for_ocr(&png, p.crop, 3600))
+        .and_then(|(img, _)| crate::figure::from_image(&cfg.tool_cfg(), &img))
+        .unwrap_or_default()
+}
+
 // ---------------------------------------------------------------- lessons
 
 pub struct LessonRequest {
@@ -203,6 +215,7 @@ where F: FnMut(&str) {
     }
     let t: String = extracted.chars().take(12000).collect();
     text.push_str(&format!("\n\n--- EXTRACTED PAGE TEXT (text layer/OCR; may contain recognition errors) ---\n{t}\n--- END PAGE TEXT ---\nYou have no image of the page. If a figure or symbol seems to be missing from this text, say so instead of guessing."));
+    text.push_str(&figure_hint(cfg, &r.page));
     text.push_str(&crate::search::gather(cfg, &r.focus, &t));
     text.push_str(&r.progress);
     if !r.chat.is_empty() {
@@ -331,6 +344,7 @@ where F: FnMut(&str) {
         system.push_str("\nAnswer about this page. You were not given the other pages.");
     }
     system.push_str(&format!("\n\n--- {what} {page_no} ---\n{current}\n--- END ---"));
+    system.push_str(&figure_hint(cfg, &r.page));
     system.push_str(&crate::search::gather(cfg, &r.question, &current));
     system.push_str(&r.covered);
     let mut msgs = vec![Msg::system(system)];

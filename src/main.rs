@@ -3,6 +3,7 @@ mod app;
 mod audio;
 mod board;
 mod calc;
+mod figure;
 mod config;
 mod document;
 mod lesson;

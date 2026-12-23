@@ -20,6 +20,8 @@ pub struct Config {
     pub ocr_dpi: u32,
     /// Preserve table/column layout when extracting PDF text with Poppler.
     pub ocr_keep_layout: bool,
+    /// Tell the model where labels, shapes and lines are on the page.
+    pub figure_layout: bool,
     /// Ask for `response_format: json_object` when generating lessons.
     pub json_mode: bool,
     pub tts_enabled: bool,
@@ -51,6 +53,7 @@ impl Default for Config {
             ocr_language: "eng".into(),
             ocr_dpi: 300,
             ocr_keep_layout: true,
+            figure_layout: true,
             json_mode: true,
             tts_enabled: true,
             tts_model: "tts-1".into(),

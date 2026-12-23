@@ -1514,6 +1514,7 @@ impl App {
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut self.draft.ocr_keep_layout, "Preserve PDF columns and table layout");
+                ui.checkbox(&mut self.draft.figure_layout, "Send figure layout (positions of labels, boxes and lines)");
                 ui.end_row();
             });
             ui.label(RichText::new("Tesseract handles scanned pages and images. Poppler (pdfinfo/pdftotext/pdftoppm) handles PDF metadata and text extraction. Leave paths blank when both tools are already on PATH.").small().weak());
