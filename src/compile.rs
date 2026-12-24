@@ -1172,7 +1172,7 @@ impl Ctx {
         let h = body / 2.0;
         let path = |v: &[(f32, f32)]| polyline(v.iter().map(|&(s, t)| p(s, t)).collect(), INK_HEX, 2.5, false);
         let round = |r: f32| Op::Ellipse { cx: m[0], cy: m[1], rx: r, ry: r, color: some(INK_HEX), width: 2.5, fill: None, dashed: false };
-        let gap = match k.as_str() { "capacitor" => 6.0, "battery" => 5.0, _ => h };
+        let gap = match k.as_str() { "capacitor" => 6.0, "battery" => 5.0, "crystal" => 12.0, _ => h };
         let mut out = vec![line(a, p(-gap, 0.0), INK_HEX, 2.5), line(p(gap, 0.0), b, INK_HEX, 2.5)];
         match k.as_str() {
             "resistor" => {
@@ -1191,14 +1191,35 @@ impl Ctx {
             "capacitor" => out.extend([path(&[(-6.0, -16.0), (-6.0, 16.0)]), path(&[(6.0, -16.0), (6.0, 16.0)])]),
             // first terminal is positive (long plate)
             "battery" => out.extend([path(&[(-5.0, -18.0), (-5.0, 18.0)]), path(&[(5.0, -9.0), (5.0, 9.0)])]),
-            "diode" | "led" | "zener" => {
+            "diode" | "led" | "zener" | "schottky" | "photodiode" | "varactor" => {
                 out.push(path(&[(-h, 0.0), (-10.0, 0.0), (-10.0, -12.0), (10.0, 0.0), (-10.0, 12.0), (-10.0, 0.0)]));
                 out.push(path(&[(10.0, 0.0), (h, 0.0)]));
-                out.push(if k == "zener" { path(&[(15.0, -16.0), (10.0, -12.0), (10.0, 12.0), (5.0, 16.0)]) } else { path(&[(10.0, -12.0), (10.0, 12.0)]) });
+                out.push(if k == "schottky" { path(&[(15.0, -7.0), (15.0, -12.0), (10.0, -12.0), (10.0, 12.0), (5.0, 12.0), (5.0, 7.0)]) } else if k == "zener" { path(&[(15.0, -16.0), (10.0, -12.0), (10.0, 12.0), (5.0, 16.0)]) } else { path(&[(10.0, -12.0), (10.0, 12.0)]) });
+                if k == "varactor" {
+                    out.push(path(&[(16.0, -12.0), (16.0, 12.0)]));
+                }
+                if k == "photodiode" {
+                    // light arriving
+                    for x in [-2.0, 10.0] {
+                        out.push(path(&[(x + 10.0, -28.0), (x, -16.0)]));
+                        out.push(path(&[(x, -23.0), (x, -16.0), (x + 7.0, -17.0)]));
+                    }
+                }
                 if k == "led" {
                     out.extend([path(&[(-2.0, -14.0), (8.0, -26.0)]), path(&[(8.0, -14.0), (18.0, -26.0)])]);
                 }
             }
+            "potentiometer" => {
+                let mut v = vec![(-h, 0.0)];
+                v.extend((0..6).map(|i| (-h + body * (i as f32 + 0.5) / 6.0, if i % 2 == 0 { -10.0 } else { 10.0 })));
+                v.push((h, 0.0));
+                out.extend([path(&v), path(&[(0.0, 36.0), (0.0, 13.0)]), path(&[(-5.0, 20.0), (0.0, 13.0), (5.0, 20.0)])]);
+            }
+            "crystal" => out.extend([
+                path(&[(-12.0, -12.0), (-12.0, 12.0)]),
+                path(&[(12.0, -12.0), (12.0, 12.0)]),
+                path(&[(-6.0, -16.0), (6.0, -16.0), (6.0, 16.0), (-6.0, 16.0), (-6.0, -16.0)]),
+            ]),
             "switch" => out.push(path(&[(-h, 0.0), (h * 0.8, -20.0)])),
             "lamp" => out.extend([round(h), path(&[(-h * 0.7, -h * 0.7), (h * 0.7, h * 0.7)]), path(&[(-h * 0.7, h * 0.7), (h * 0.7, -h * 0.7)])]),
             "vsource" => {
@@ -1250,9 +1271,9 @@ impl Ctx {
                 out.extend([path(&[(-50.0, -18.0), (-30.0, -18.0)]), path(&[(-50.0, 18.0), (-30.0, 18.0)]), path(&[(30.0, 0.0), (50.0, 0.0)])]);
                 out.extend([text_c(x - 20.0, y - 18.0, "−", 20.0, INK_HEX, "center", true), text_c(x - 20.0, y + 18.0, "+", 20.0, INK_HEX, "center", true)]);
             }
-            "and" | "nand" | "or" | "nor" | "xor" | "not" => {
+            "and" | "nand" | "or" | "nor" | "xor" | "xnor" | "not" | "buffer" => {
                 let mut tip = 24.0;
-                if k == "not" {
+                if k == "not" || k == "buffer" {
                     out.extend([path(&[(-24.0, -22.0), (tip, 0.0), (-24.0, 22.0), (-24.0, -22.0)]), path(&[(-50.0, 0.0), (-24.0, 0.0)])]);
                 } else {
                     if k.ends_with("and") {
@@ -1264,14 +1285,14 @@ impl Ctx {
                         out.push(path(&v));
                     } else {
                         out.push(path(&[(-28.0, -26.0), (-4.0, -24.0), (12.0, -14.0), (tip, 0.0), (12.0, 14.0), (-4.0, 24.0), (-28.0, 26.0), (-20.0, 12.0), (-18.0, 0.0), (-20.0, -12.0), (-28.0, -26.0)]));
-                        if k == "xor" {
+                        if k == "xor" || k == "xnor" {
                             out.push(path(&[(-35.0, -26.0), (-27.0, -12.0), (-25.0, 0.0), (-27.0, 12.0), (-35.0, 26.0)]));
                         }
                     }
                     let edge = if k.ends_with("and") { -26.0 } else { -21.0 };
                     out.extend([path(&[(-50.0, -15.0), (edge, -15.0)]), path(&[(-50.0, 15.0), (edge, 15.0)])]);
                 }
-                if matches!(k.as_str(), "not" | "nand" | "nor") {
+                if matches!(k.as_str(), "not" | "nand" | "nor" | "xnor") {
                     out.push(dot(p(tip + 5.0, 0.0), 5.0, INK_HEX, true));
                     tip += 10.0;
                 }
